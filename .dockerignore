@@ -1,0 +1,6 @@
+node_modules
+test
+config.json
+data
+.env
+*.md

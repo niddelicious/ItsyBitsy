@@ -1,0 +1,1004 @@
+'use strict';
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const POLL_MS = 2000;
+  const PALETTE = ['#5b8cff', '#f2994a', '#3ccf8e', '#c77dff', '#f25f5c', '#2ec4d6', '#f0b429', '#ff7eb6'];
+  const STATES = [
+    ['all', 'All'], ['active', 'Active'], ['downloading', 'Downloading'], ['seeding', 'Seeding'],
+    ['completed', 'Completed'], ['paused', 'Paused'], ['queued', 'Queued'], ['checking', 'Checking'],
+    ['metadata', 'Fetching metadata'], ['error', 'Error'],
+  ];
+  const STATE_LABEL = { downloading: 'Downloading', seeding: 'Seeding', completed: 'Completed', paused: 'Paused', queued: 'Queued', checking: 'Checking', metadata: 'Metadata', moving: 'Moving', error: 'Error', unknown: 'Unknown' };
+
+  // ---------- persisted UI prefs ----------
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('th.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem('th.' + k, JSON.stringify(v)); } catch { /* ignore */ } },
+  };
+
+  const ui = {
+    search: '',
+    state: store.get('state', 'all'),
+    sortBy: store.get('sortBy', 'addedAt'),
+    sortDir: store.get('sortDir', 'desc'),
+    tab: (location.hash.match(/^#tab=([\w-]+)/) || [])[1] || store.get('tab', 'all'),
+    excluded: new Set(store.get('excluded', [])), // instances hidden from the merged "All" tab
+    selected: new Set(),
+    open: new Set(),
+    lastIndex: -1,
+  };
+  let data = { instances: [], torrents: [] };
+  let visible = [];
+  let colors = {};
+  let pollTimer = null;
+  let pendingMagnet = null;
+  const rows = new Map();
+  const metaCache = new Map(); // instanceId -> { at, data }
+
+  /** Which instances the current tab shows. */
+  const inView = (id) => (ui.tab === 'all' ? !ui.excluded.has(id) : id === ui.tab);
+
+  // ---------- formatting ----------
+  const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  function bytes(n) {
+    if (!n || n < 0) return '0 B';
+    const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), UNITS.length - 1);
+    const v = n / 1024 ** i;
+    return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${UNITS[i]}`;
+  }
+  const speed = (n) => (n > 0 ? bytes(n) + '/s' : '');
+  function eta(s) {
+    if (s == null || s < 0) return '';
+    if (s < 60) return `${s}s`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+    const d = Math.floor(s / 86400);
+    return d > 365 ? '∞' : `${d}d ${Math.floor((s % 86400) / 3600)}h`;
+  }
+  const pct = (p) => `${(Math.floor((p || 0) * 1000) / 10).toFixed(p >= 1 ? 0 : 1)}%`;
+  const date = (t) => (t ? new Date(t * 1000).toLocaleString() : '–');
+
+  // ---------- API ----------
+  /** api(path) = GET; api(path, body) = POST; api(path, body, 'PUT'|'DELETE'). */
+  async function api(path, body, method) {
+    const opts = body === undefined && !method
+      ? { headers: {} }
+      : { method: method || 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub': '1' }, body: JSON.stringify(body ?? {}) };
+    opts.credentials = 'same-origin';
+    const res = await fetch(path, opts);
+    const json = await res.json().catch(() => ({}));
+    if (res.status === 401 && path !== '/api/login') { needLogin(json.loginUrl); throw new Error('not authenticated'); }
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    return json;
+  }
+
+  function toast(msg, bad) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (bad ? ' bad' : '');
+    el.textContent = msg;
+    $('#toasts').append(el);
+    setTimeout(() => el.remove(), bad ? 7000 : 3500);
+  }
+
+  // ---------- auth ----------
+  let session = { mode: 'none', admin: true, canLogout: false };
+
+  /** Not signed in: OIDC goes to Authentik, password shows the form, proxy explains. */
+  function needLogin(loginUrl) {
+    clearTimeout(pollTimer);
+    if (session.mode === 'oidc' || loginUrl) {
+      if (pendingMagnet) { try { sessionStorage.setItem('th.magnet', pendingMagnet); } catch { /* ignore */ } }
+      location.href = `${loginUrl || '/auth/login'}?return=${encodeURIComponent(location.pathname + location.hash)}`;
+      return;
+    }
+    showLogin();
+  }
+
+  function showLogin() {
+    clearTimeout(pollTimer);
+    $('#app').hidden = true;
+    $('#login').hidden = false;
+    const proxy = session.mode === 'proxy';
+    $('#loginPassword').hidden = proxy;
+    $('#loginSubmit').hidden = proxy;
+    $('#loginInfo').hidden = !proxy;
+    $('#loginInfo').textContent = proxy ? 'Not signed in. Open Torrent Hub through your Authentik-protected address.' : '';
+    if (!proxy) $('#loginPassword').focus();
+  }
+
+  function showApp() {
+    $('#login').hidden = true;
+    $('#app').hidden = false;
+    $('#logoutItem').hidden = !session.canLogout;
+    $('#connectionsItem').hidden = !session.admin;
+    $('#menuUser').hidden = !session.user || session.mode === 'none';
+    $('#menuUser').innerHTML = session.user ? `Signed in as <b>${esc(session.user)}</b>${session.admin ? ' · admin' : ''}` : '';
+    poll();
+    if (pendingMagnet) {
+      const magnet = pendingMagnet;
+      pendingMagnet = null;
+      const wait = () => (data.instances.length ? openAdd({ magnets: magnet }) : setTimeout(wait, 200));
+      wait();
+    }
+  }
+
+  $('#loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('#loginError').textContent = '';
+    try {
+      await api('/api/login', { password: $('#loginPassword').value });
+      $('#loginPassword').value = '';
+      session = await api('/api/session');
+      showApp();
+    } catch (err) {
+      $('#loginError').textContent = err.message;
+    }
+  });
+
+  // ---------- polling ----------
+  let cursor = null;
+  const torrentMap = new Map();
+  // Exposed for debugging/benchmarks: how much the last poll changed and how long rendering took.
+  window.thStats = { polls: 0, changed: 0, removed: 0, renderMs: 0 };
+
+  async function poll() {
+    clearTimeout(pollTimer);
+    if (document.hidden) return;
+    try {
+      // Changes-only: send our cursor, get back just the torrents that changed since then.
+      const res = await api('/api/state' + (cursor ? `?since=${encodeURIComponent(cursor)}` : ''));
+      if (res.full) torrentMap.clear();
+      for (const t of res.torrents) torrentMap.set(t.id, t);
+      for (const id of res.removed) torrentMap.delete(id);
+      cursor = res.cursor;
+      const listChanged = res.full || res.torrents.length > 0 || res.removed.length > 0;
+      data = { instances: res.instances, torrents: listChanged ? [...torrentMap.values()] : data.torrents };
+      const t0 = performance.now();
+      render(listChanged);
+      Object.assign(window.thStats, { polls: window.thStats.polls + 1, changed: res.torrents.length, removed: res.removed.length, full: res.full, renderMs: performance.now() - t0 });
+    } catch (e) {
+      if (e.message === 'not authenticated') return;
+      $('#totals').textContent = 'Hub unreachable – retrying…';
+    }
+    pollTimer = setTimeout(poll, POLL_MS);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#app').hidden) poll(); });
+
+  // ---------- rendering ----------
+  function render(listChanged = true) {
+    colors = {};
+    data.instances.forEach((inst, i) => { colors[inst.id] = inst.color || PALETTE[i % PALETTE.length]; });
+    if (ui.tab !== 'all' && data.instances.length && !data.instances.some((i) => i.id === ui.tab)) ui.tab = 'all';
+    renderTotals();
+    renderTabs();
+    renderTabInfo();
+    if (listChanged) {
+      renderStateFilter();
+      renderList();
+    }
+  }
+
+  function renderTotals() {
+    let dl = 0, ul = 0;
+    const shown = data.instances.filter((i) => inView(i.id));
+    for (const i of shown) { dl += i.dlSpeed; ul += i.ulSpeed; }
+    const online = shown.filter((i) => i.online).length;
+    const count = data.torrents.filter((t) => inView(t.instance)).length;
+    const el = $('#totals');
+    el.innerHTML = '';
+    const mk = (cls, txt) => { const s = document.createElement('span'); s.className = cls; s.textContent = txt; el.append(s); };
+    mk('dl', `↓ ${bytes(dl)}/s`);
+    mk('ul', `↑ ${bytes(ul)}/s`);
+    mk('', `${count} torrents · ${online}/${shown.length} online`);
+    document.title = `↓ ${bytes(dl)}/s ↑ ${bytes(ul)}/s · Torrent Hub`;
+  }
+
+  // ---------- tabs ----------
+  function tabEl(id) {
+    const tab = document.createElement('button');
+    tab.className = 'tab' + (id === 'all' ? ' all' : '');
+    tab.dataset.id = id;
+    tab.setAttribute('role', 'tab');
+    tab.innerHTML = '<span class="dot"></span><span class="title"><span class="n"></span><small class="t"></small></span><span class="sub"></span>';
+    if (id === 'all') {
+      const gear = document.createElement('span');
+      gear.className = 'gear';
+      gear.textContent = '⚙';
+      gear.title = 'Choose which instances appear in All';
+      gear.addEventListener('click', (e) => { e.stopPropagation(); toggleMergePop(); });
+      tab.append(gear);
+    }
+    tab.addEventListener('click', () => switchTab(id));
+    return tab;
+  }
+
+  function renderTabs() {
+    const nav = $('#tabs');
+    const existing = new Map($$('.tab', nav).map((t) => [t.dataset.id, t]));
+    const ids = ['all', ...data.instances.map((i) => i.id)];
+    ids.forEach((id, idx) => {
+      let tab = existing.get(id);
+      if (!tab) tab = tabEl(id);
+      existing.delete(id);
+      if (nav.children[idx] !== tab) nav.insertBefore(tab, nav.children[idx] || null);
+      tab.classList.toggle('active', ui.tab === id);
+      tab.setAttribute('aria-selected', String(ui.tab === id));
+      if (id === 'all') {
+        const inc = data.instances.filter((i) => !ui.excluded.has(i.id));
+        let dl = 0, ul = 0, n = 0;
+        inc.forEach((i) => { dl += i.dlSpeed; ul += i.ulSpeed; n += i.count; });
+        $('.n', tab).textContent = 'All';
+        $('.t', tab).textContent = ui.excluded.size ? `${inc.length}/${data.instances.length}` : '';
+        $('.sub', tab).textContent = `↓ ${bytes(dl)}/s  ↑ ${bytes(ul)}/s · ${n}`;
+        return;
+      }
+      const inst = data.instances.find((i) => i.id === id);
+      tab.style.setProperty('--c', colors[id]);
+      tab.classList.toggle('offline', !inst.online);
+      tab.classList.toggle('excluded', ui.excluded.has(id));
+      $('.n', tab).textContent = inst.name;
+      $('.t', tab).textContent = inst.type;
+      $('.sub', tab).textContent = inst.online ? `↓ ${bytes(inst.dlSpeed)}/s  ↑ ${bytes(inst.ulSpeed)}/s · ${inst.count}` : inst.error;
+      tab.title = `${inst.name}${ui.excluded.has(id) ? ' (hidden from All)' : ''}`;
+    });
+    existing.forEach((t) => t.remove());
+  }
+
+  function switchTab(id) {
+    if (ui.tab === id) return;
+    ui.tab = id;
+    ui.selected.clear();
+    store.set('tab', id);
+    history.replaceState(null, '', id === 'all' ? location.pathname : `#tab=${id}`);
+    $('#tabs .tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    render();
+  }
+
+  function toggleMergePop() {
+    const pop = $('#mergePop');
+    pop.hidden = !pop.hidden;
+    if (pop.hidden) return;
+    const list = $('#mergeList');
+    list.innerHTML = '';
+    data.instances.forEach((inst) => {
+      const lab = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !ui.excluded.has(inst.id);
+      cb.addEventListener('change', () => {
+        cb.checked ? ui.excluded.delete(inst.id) : ui.excluded.add(inst.id);
+        store.set('excluded', [...ui.excluded]);
+        render();
+      });
+      const sw = document.createElement('span');
+      sw.className = 'sw';
+      sw.style.background = colors[inst.id];
+      const name = document.createElement('span');
+      name.textContent = `${inst.name} (${inst.type})`;
+      lab.append(cb, sw, name);
+      list.append(lab);
+    });
+  }
+  document.addEventListener('click', (e) => {
+    const pop = $('#mergePop');
+    if (!pop.hidden && !e.target.closest('#mergePop, .gear')) pop.hidden = true;
+  });
+
+  async function loadMeta(id, fresh) {
+    const c = metaCache.get(id);
+    if (!fresh && c && Date.now() - c.at < 60000) return c.data;
+    const m = await api(`/api/meta?instance=${encodeURIComponent(id)}${fresh ? '&fresh' : ''}`);
+    metaCache.set(id, { at: Date.now(), data: m });
+    return m;
+  }
+
+  function renderTabInfo() {
+    const box = $('#tabInfo');
+    document.body.classList.toggle('single', ui.tab !== 'all');
+    if (ui.tab === 'all') { box.hidden = true; return; }
+    const inst = data.instances.find((i) => i.id === ui.tab);
+    if (!inst) { box.hidden = true; return; }
+    box.hidden = false;
+    const cached = metaCache.get(inst.id);
+    const m = cached && cached.data;
+    if (inst.online && (!cached || Date.now() - cached.at > 60000) && !renderTabInfo.loading) {
+      renderTabInfo.loading = true; // refresh default folder / free space about once a minute
+      loadMeta(inst.id).catch(() => metaCache.set(inst.id, { at: Date.now(), data: null })).finally(() => { renderTabInfo.loading = false; renderTabInfo(); });
+    }
+    const parts = inst.online
+      ? [
+        `<span><b>${esc(inst.type)}</b> ${esc(inst.version || '')}</span>`,
+        `<span>${inst.latencyMs} ms</span>`,
+        m && m.defaultPath ? `<span>Default folder <b>${esc(m.defaultPath)}</b></span>` : '',
+        m && m.freeSpace != null ? `<span><b>${bytes(m.freeSpace)}</b> free</span>` : '',
+        ui.excluded.has(inst.id) ? '<span>Hidden from All</span>' : '',
+      ]
+      : [`<span class="err">Offline: ${esc(inst.error)}</span>`];
+    const html = parts.join('');
+    if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
+  }
+
+  const isActive = (t) => t.dlSpeed > 0 || t.ulSpeed > 0;
+  function matchState(t, s) {
+    if (s === 'all') return true;
+    if (s === 'active') return isActive(t);
+    return t.state === s;
+  }
+
+  function renderStateFilter() {
+    const sel = $('#stateFilter');
+    const base = data.torrents.filter((t) => inView(t.instance));
+    if (!sel.options.length) {
+      for (const [v] of STATES) sel.add(new Option('', v));
+      sel.value = ui.state;
+    }
+    STATES.forEach(([v, label], i) => {
+      const n = base.filter((t) => matchState(t, v)).length;
+      sel.options[i].textContent = `${label} (${n})`;
+    });
+  }
+
+  function computeVisible() {
+    const q = ui.search.trim().toLowerCase();
+    const terms = q ? q.split(/\s+/) : [];
+    const list = data.torrents.filter((t) => {
+      if (!inView(t.instance)) return false;
+      if (!matchState(t, ui.state)) return false;
+      if (terms.length) {
+        const hay = `${t.name} ${t.label} ${t.savePath} ${t.hash}`.toLowerCase();
+        return terms.every((w) => hay.includes(w));
+      }
+      return true;
+    });
+    const key = ui.sortBy;
+    const dir = ui.sortDir === 'asc' ? 1 : -1;
+    const names = Object.fromEntries(data.instances.map((i) => [i.id, i.name]));
+    list.sort((a, b) => {
+      let x = a[key], y = b[key];
+      if (key === 'instance') { x = names[a.instance]; y = names[b.instance]; }
+      if (key === 'eta') { x = x < 0 ? Infinity : x; y = y < 0 ? Infinity : y; }
+      const r = typeof x === 'string' ? x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }) : (x || 0) - (y || 0);
+      return r * dir || a.name.localeCompare(b.name);
+    });
+    return list;
+  }
+
+  function createRow(id) {
+    const el = document.createElement('div');
+    el.className = 'row';
+    el.dataset.id = id;
+    el.innerHTML = `
+      <input type="checkbox" aria-label="Select">
+      <div class="main">
+        <div class="name"></div>
+        <div class="meta"><span class="badge"></span><span class="state"></span><span class="pct"></span><span class="lbl"></span></div>
+        <div class="bar"><i></i></div>
+      </div>
+      <div class="stats"><span class="size"></span><span class="dl"></span><span class="ul"></span><span class="eta"></span><span class="ratio"></span></div>
+      <div class="details"></div>`;
+    el.refs = {
+      cb: el.firstElementChild, name: $('.name', el), badge: $('.badge', el), state: $('.state', el),
+      pct: $('.pct', el), lbl: $('.lbl', el), bar: $('.bar', el), fill: $('.bar i', el),
+      size: $('.size', el), dl: $('.dl', el), ul: $('.ul', el), eta: $('.eta', el), ratio: $('.ratio', el),
+      details: $('.details', el),
+    };
+    el.cache = {};
+    return el;
+  }
+
+  /** Only touch the DOM when a value actually changed – keeps large lists cheap to refresh. */
+  function set(el, key, node, value, prop = 'textContent') {
+    if (el.cache[key] === value) return;
+    el.cache[key] = value;
+    node[prop] = value;
+  }
+
+  function updateRow(el, t, instName) {
+    const r = el.refs;
+    if (el.cache.color !== colors[t.instance]) { el.cache.color = colors[t.instance]; el.style.setProperty('--c', colors[t.instance]); }
+    set(el, 'name', r.name, t.name);
+    set(el, 'title', r.name, t.name, 'title');
+    set(el, 'badge', r.badge, instName);
+    set(el, 'state', r.state, STATE_LABEL[t.state] || t.state);
+    set(el, 'stateCls', r.state, `state s-${t.state}`, 'className');
+    set(el, 'pct', r.pct, pct(t.progress));
+    set(el, 'lbl', r.lbl, t.label || '');
+    const w = `${Math.min(100, (t.progress || 0) * 100)}%`;
+    if (el.cache.w !== w) { el.cache.w = w; r.fill.style.width = w; }
+    const barCls = 'bar' + (t.error ? ' err' : t.progress >= 1 ? ' done' : (t.state === 'paused' ? ' paused' : ''));
+    set(el, 'barCls', r.bar, barCls, 'className');
+    set(el, 'size', r.size, bytes(t.size));
+    set(el, 'dl', r.dl, speed(t.dlSpeed) ? '↓ ' + speed(t.dlSpeed) : '');
+    set(el, 'ul', r.ul, speed(t.ulSpeed) ? '↑ ' + speed(t.ulSpeed) : '');
+    set(el, 'eta', r.eta, t.progress < 1 ? eta(t.eta) : '');
+    set(el, 'ratio', r.ratio, (t.ratio || 0).toFixed(2));
+    const sel = ui.selected.has(t.id);
+    if (r.cb.checked !== sel) r.cb.checked = sel;
+    el.classList.toggle('selected', sel);
+    const open = ui.open.has(t.id);
+    el.classList.toggle('open', open);
+    if (open) {
+      const html = [
+        ['Path', t.savePath], ['Hash', t.hash], ['Added', date(t.addedAt)],
+        ['Downloaded', bytes(t.downloaded)], ['Uploaded', bytes(t.uploaded)],
+        ['Seeds / peers', `${t.seeds ?? 0} / ${t.peers ?? 0}`],
+      ].map(([k, v]) => `<span>${k}: <b>${esc(v)}</b></span>`).join('') + (t.error ? `<span class="err">⚠ ${esc(t.error)}</span>` : '');
+      set(el, 'details', r.details, html, 'innerHTML');
+    }
+  }
+
+  function renderList() {
+    visible = computeVisible();
+    const list = $('#list');
+    const names = Object.fromEntries(data.instances.map((i) => [i.id, i.name]));
+    const alive = new Set(data.torrents.map((t) => t.id));
+    for (const id of ui.selected) if (!alive.has(id)) ui.selected.delete(id);
+
+    const keep = new Set();
+    visible.forEach((t, i) => {
+      let el = rows.get(t.id);
+      if (!el) { el = createRow(t.id); rows.set(t.id, el); }
+      keep.add(t.id);
+      updateRow(el, t, names[t.instance]);
+      if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+    });
+    for (const [id, el] of rows) {
+      if (!keep.has(id)) { el.remove(); if (!alive.has(id)) rows.delete(id); }
+    }
+
+    const empty = $('#empty');
+    empty.hidden = visible.length > 0;
+    $('#emptyConn').hidden = !(data.instances.length === 0 && session.admin);
+    if (!visible.length) {
+      const inst = data.instances.find((i) => i.id === ui.tab);
+      const inTab = data.torrents.filter((t) => inView(t.instance)).length;
+      $('#emptyText').textContent = data.instances.length === 0
+        ? (session.admin ? 'No connections yet.' : 'No connections yet – ask an admin to add some.')
+        : inst && !inst.online ? `${inst.name} is offline.`
+          : ui.tab === 'all' && ui.excluded.size === data.instances.length ? 'All instances are hidden from this tab – use ⚙ to include some.'
+            : inTab === 0 ? 'No torrents yet. Tap “＋ Add” to add some.' : 'Nothing matches the current filters.';
+    }
+    renderSelection();
+  }
+
+  function renderSelection() {
+    const n = ui.selected.size;
+    $('#selbar').hidden = n === 0;
+    $('#selCount').textContent = `${n} selected`;
+    const visSel = visible.filter((t) => ui.selected.has(t.id)).length;
+    const all = $('#selectAll');
+    all.checked = visible.length > 0 && visSel === visible.length;
+    all.indeterminate = visSel > 0 && visSel < visible.length;
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // ---------- list interaction ----------
+  $('#list').addEventListener('click', (e) => {
+    const el = e.target.closest('.row');
+    if (!el) return;
+    const id = el.dataset.id;
+    const idx = visible.findIndex((t) => t.id === id);
+    if (e.target.type === 'checkbox') {
+      const on = e.target.checked;
+      if (e.shiftKey && ui.lastIndex >= 0) {
+        const [a, b] = [Math.min(ui.lastIndex, idx), Math.max(ui.lastIndex, idx)];
+        for (let i = a; i <= b; i++) on ? ui.selected.add(visible[i].id) : ui.selected.delete(visible[i].id);
+      } else {
+        on ? ui.selected.add(id) : ui.selected.delete(id);
+      }
+      ui.lastIndex = idx;
+    } else if (e.target.closest('.details')) {
+      return; // allow selecting text in details
+    } else {
+      ui.open.has(id) ? ui.open.delete(id) : ui.open.add(id);
+    }
+    renderList();
+  });
+
+  $('#selectAll').addEventListener('change', (e) => {
+    for (const t of visible) e.target.checked ? ui.selected.add(t.id) : ui.selected.delete(t.id);
+    renderList();
+  });
+
+  $('#search').addEventListener('input', (e) => { ui.search = e.target.value; renderList(); });
+  $('#stateFilter').addEventListener('change', (e) => { ui.state = e.target.value; store.set('state', ui.state); renderList(); });
+  $('#sortBy').value = ui.sortBy;
+  $('#sortBy').addEventListener('change', (e) => { ui.sortBy = e.target.value; store.set('sortBy', ui.sortBy); renderList(); });
+  const sortDirBtn = $('#sortDir');
+  sortDirBtn.textContent = ui.sortDir === 'asc' ? '↑' : '↓';
+  sortDirBtn.addEventListener('click', () => {
+    ui.sortDir = ui.sortDir === 'asc' ? 'desc' : 'asc';
+    sortDirBtn.textContent = ui.sortDir === 'asc' ? '↑' : '↓';
+    store.set('sortDir', ui.sortDir);
+    renderList();
+  });
+
+  // ---------- bulk actions ----------
+  $('#selbar').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    if (act === 'clear') { ui.selected.clear(); renderList(); return; }
+    const ids = [...ui.selected];
+    let deleteData = false;
+    if (act === 'remove') {
+      const ok = await confirmRemove(ids.length);
+      if (!ok) return;
+      deleteData = $('#deleteData').checked;
+    }
+    btn.disabled = true;
+    try {
+      const { results } = await api('/api/action', { action: act, ids, deleteData });
+      const failed = results.filter((r) => !r.ok);
+      const okCount = results.filter((r) => r.ok).reduce((n, r) => n + r.count, 0);
+      if (okCount) toast(`${btn.textContent.replace(/^\S+\s/, '')}: ${okCount} torrent(s)`);
+      const names = Object.fromEntries(data.instances.map((i) => [i.id, i.name]));
+      failed.forEach((r) => toast(`${names[r.instance] || r.instance}: ${r.error}`, true));
+      if (act === 'remove') ui.selected.clear();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      setTimeout(poll, 400);
+    }
+  });
+
+  function confirmRemove(n) {
+    const dlg = $('#removeDialog');
+    $('#removeTitle').textContent = `Remove ${n} torrent${n === 1 ? '' : 's'}?`;
+    $('#removeText').textContent = 'They will be removed from their clients.';
+    $('#deleteData').checked = false;
+    dlg.returnValue = '';
+    dlg.showModal();
+    return new Promise((resolve) => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
+  }
+
+  // ---------- add dialog ----------
+  const addDlg = $('#addDialog');
+  let pendingFiles = [];
+  let targets = new Set(store.get('targets', []));
+
+  function openAdd({ magnets = '', files = [] } = {}) {
+    $('#addResults').innerHTML = '';
+    if (magnets) $('#magnets').value = ($('#magnets').value ? $('#magnets').value.trim() + '\n' : '') + magnets;
+    addFiles(files);
+    // From an instance tab, default to sending there; from All, use the last selection.
+    if (ui.tab !== 'all') targets = new Set([ui.tab]);
+    renderTargets();
+    if (!addDlg.open) addDlg.showModal();
+    // Fetch folders/categories/capabilities for every instance in the background.
+    data.instances.filter((i) => i.online).forEach((i) => loadMeta(i.id).then(() => addDlg.open && renderTargetMeta(i.id)).catch(() => {}));
+  }
+
+  const targetOpts = {}; // instanceId -> { savePath, category } typed in this dialog session
+
+  function renderTargets() {
+    const box = $('#targets');
+    box.innerHTML = '';
+    const known = data.instances.map((i) => i.id);
+    targets = new Set([...targets].filter((t) => known.includes(t)));
+    if (!targets.size && data.instances.length === 1) targets.add(data.instances[0].id);
+    data.instances.forEach((inst) => {
+      const o = targetOpts[inst.id] || (targetOpts[inst.id] = { savePath: '', category: '' });
+      const card = document.createElement('div');
+      card.className = 'target' + (inst.online ? '' : ' off') + (targets.has(inst.id) ? ' on' : '');
+      card.dataset.id = inst.id;
+      card.style.setProperty('--c', colors[inst.id]);
+      card.innerHTML = `
+        <label class="target-head"><input type="checkbox"> <span>${esc(inst.name)} <small>${esc(inst.type)}${inst.online ? '' : ' · offline'}</small></span><span class="free"></span></label>
+        <div class="target-opts">
+          <input class="path" type="text" list="paths-${esc(inst.id)}" placeholder="Default folder" autocomplete="off" aria-label="Download folder for ${esc(inst.name)}">
+          <input class="cat" type="text" list="cats-${esc(inst.id)}" placeholder="Category" autocomplete="off" hidden>
+          <datalist id="paths-${esc(inst.id)}"></datalist>
+          <datalist id="cats-${esc(inst.id)}"></datalist>
+        </div>`;
+      const cb = $('input[type=checkbox]', card);
+      cb.checked = targets.has(inst.id);
+      cb.addEventListener('change', () => {
+        cb.checked ? targets.add(inst.id) : targets.delete(inst.id);
+        card.classList.toggle('on', cb.checked);
+        if (ui.tab === 'all') store.set('targets', [...targets]);
+        updateOptionHints();
+      });
+      const path = $('.path', card);
+      const cat = $('.cat', card);
+      path.value = o.savePath;
+      cat.value = o.category;
+      path.addEventListener('input', () => { o.savePath = path.value; });
+      cat.addEventListener('input', () => { o.category = cat.value; applyCategoryPath(inst.id); });
+      box.append(card);
+      renderTargetMeta(inst.id);
+    });
+    updateOptionHints();
+  }
+
+  /** Fill folder/category suggestions and free space once the instance's meta has loaded. */
+  function renderTargetMeta(id) {
+    const card = $(`#targets .target[data-id="${CSS.escape(id)}"]`);
+    const m = (metaCache.get(id) || {}).data;
+    if (!card || !m) return;
+    const fill = (dl, values) => {
+      dl.innerHTML = '';
+      values.forEach((v) => dl.append(new Option(v, v)));
+    };
+    fill($('datalist[id^="paths-"]', card), m.paths || []);
+    fill($('datalist[id^="cats-"]', card), m.categories || []);
+    const path = $('.path', card);
+    if (m.defaultPath) path.placeholder = `Default: ${m.defaultPath}`;
+    const cat = $('.cat', card);
+    cat.hidden = !m.supports.category;
+    cat.placeholder = m.supports.category || '';
+    path.classList.toggle('one', !m.supports.category);
+    $('.free', card).textContent = m.freeSpace != null ? `${bytes(m.freeSpace)} free` : '';
+    applyCategoryPath(id);
+    updateOptionHints();
+  }
+
+  /** qBittorrent categories can carry their own folder: show it as the placeholder. */
+  function applyCategoryPath(id) {
+    const card = $(`#targets .target[data-id="${CSS.escape(id)}"]`);
+    const m = (metaCache.get(id) || {}).data;
+    if (!card || !m) return;
+    const catPath = m.categoryPaths && m.categoryPaths[$('.cat', card).value.trim()];
+    $('.path', card).placeholder = catPath ? `Category folder: ${catPath}` : (m.defaultPath ? `Default: ${m.defaultPath}` : 'Default folder');
+  }
+
+  /** Grey out options none of the selected targets support, and offer known tags. */
+  function updateOptionHints() {
+    const metas = [...targets].map((id) => (metaCache.get(id) || {}).data).filter(Boolean);
+    const supported = (k) => !metas.length || metas.some((m) => m.supports[k]);
+    const hint = (k) => {
+      const names = [...targets].filter((id) => { const m = (metaCache.get(id) || {}).data; return m && !m.supports[k]; })
+        .map((id) => (data.instances.find((i) => i.id === id) || {}).name);
+      return names.length ? `Not supported by: ${names.join(', ')}` : '';
+    };
+    [['addSequential', 'sequential'], ['addSkipCheck', 'skipCheck'], ['addFirstLast', 'firstLast']].forEach(([el, k]) => {
+      const label = $(`#${el}`).closest('label');
+      label.style.opacity = supported(k) ? '' : '.45';
+      label.title = hint(k);
+    });
+    $('#tagsField').style.opacity = supported('tags') ? '' : '.45';
+    $('#tagsField').title = hint('tags');
+    const tags = new Set(metas.flatMap((m) => m.tags || []));
+    const dl = $('#tagSuggestions');
+    dl.innerHTML = '';
+    tags.forEach((t) => dl.append(new Option(t, t)));
+  }
+
+  $('#targetsAll').addEventListener('click', () => { data.instances.forEach((i) => targets.add(i.id)); store.set('targets', [...targets]); renderTargets(); });
+  $('#targetsNone').addEventListener('click', () => { targets.clear(); store.set('targets', []); renderTargets(); });
+
+  function readB64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1] || '');
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+  }
+
+  function addFiles(files) {
+    for (const f of files) {
+      if (!/\.torrent$/i.test(f.name) && f.type !== 'application/x-bittorrent') { toast(`Skipped ${f.name} (not a .torrent)`, true); continue; }
+      if (!pendingFiles.some((p) => p.name === f.name && p.size === f.size)) pendingFiles.push(f);
+    }
+    renderFiles();
+  }
+  function renderFiles() {
+    const ul = $('#fileList');
+    ul.innerHTML = '';
+    pendingFiles.forEach((f, i) => {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = `${f.name} (${bytes(f.size)})`;
+      const rm = document.createElement('button');
+      rm.type = 'button'; rm.className = 'link'; rm.textContent = 'remove';
+      rm.addEventListener('click', () => { pendingFiles.splice(i, 1); renderFiles(); });
+      li.append(name, rm);
+      ul.append(li);
+    });
+  }
+
+  $('#addBtn').addEventListener('click', () => openAdd());
+  $('#addCancel').addEventListener('click', () => addDlg.close());
+  $('#pickFiles').addEventListener('click', () => $('#fileInput').click());
+  $('#fileInput').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
+
+  const drop = $('#drop');
+  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove('over')));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); addFiles([...e.dataTransfer.files]); });
+
+  // Drop .torrent files or magnet text anywhere on the page.
+  document.addEventListener('dragover', (e) => { if (!$('#app').hidden) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    if ($('#app').hidden) return;
+    e.preventDefault();
+    const files = [...(e.dataTransfer.files || [])];
+    const text = e.dataTransfer.getData('text/plain');
+    if (files.length || /magnet:\?/.test(text)) openAdd({ files, magnets: /magnet:\?/.test(text) ? text : '' });
+  });
+  // Paste a magnet link anywhere (outside inputs) to add it.
+  document.addEventListener('paste', (e) => {
+    if ($('#app').hidden || e.target.closest('input, textarea')) return;
+    const text = e.clipboardData.getData('text');
+    if (/magnet:\?/.test(text)) { e.preventDefault(); openAdd({ magnets: text.trim() }); }
+  });
+
+  $('#addForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const magnets = $('#magnets').value.split(/\s*\n\s*/).map((s) => s.trim()).filter(Boolean);
+    if (!magnets.length && !pendingFiles.length) { toast('Add a magnet link or a .torrent file first', true); return; }
+    if (!targets.size) { toast('Pick at least one target instance', true); return; }
+    const btn = $('#addSubmit');
+    btn.disabled = true;
+    btn.textContent = 'Adding…';
+    try {
+      const files = await Promise.all(pendingFiles.map(async (f) => ({ name: f.name, data: await readB64(f) })));
+      const { results } = await api('/api/add', {
+        targets: [...targets].map((id) => ({ id, savePath: (targetOpts[id] || {}).savePath || '', category: (targetOpts[id] || {}).category || '' })),
+        magnets,
+        files,
+        tags: $('#addTags').value,
+        paused: $('#addPaused').checked,
+        sequential: $('#addSequential').checked,
+        skipCheck: $('#addSkipCheck').checked,
+        firstLast: $('#addFirstLast').checked,
+      });
+      const names = Object.fromEntries(data.instances.map((i) => [i.id, i.name]));
+      const box = $('#addResults');
+      box.innerHTML = '';
+      results.forEach((r) => {
+        const d = document.createElement('div');
+        const isNote = r.item === 'options';
+        d.className = !r.ok ? 'bad' : isNote || r.note ? 'note' : r.duplicate ? 'dup' : 'ok';
+        d.textContent = isNote
+          ? `⚠ ${names[r.instance] || r.instance}: ${r.note}`
+          : `${r.ok ? (r.duplicate ? '≈' : '✓') : '✕'} ${names[r.instance] || r.instance}: ${r.name || r.item}${r.duplicate ? ' (already there)' : ''}${r.error ? ' – ' + r.error : ''}${r.note ? ' – ' + r.note : ''}`;
+        box.append(d);
+      });
+      const failed = results.filter((r) => !r.ok).length;
+      const notes = results.some((r) => r.item === 'options' || r.note);
+      const added = results.filter((r) => r.ok && r.item !== 'options').length;
+      data.instances.forEach((i) => targets.has(i.id) && metaCache.delete(i.id)); // new categories/tags may exist
+      if (!failed) {
+        toast(`Added ${added} item(s)`);
+        $('#magnets').value = '';
+        pendingFiles = [];
+        renderFiles();
+        if (!notes) setTimeout(() => { if (addDlg.open && !$('#magnets').value && !pendingFiles.length) addDlg.close(); }, 1200);
+      }
+      setTimeout(poll, 500);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Add';
+    }
+  });
+
+  // ---------- menu ----------
+  const menu = $('#menu');
+  $('#menuBtn').addEventListener('click', (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; });
+  document.addEventListener('click', (e) => { if (!menu.hidden && !e.target.closest('#menu')) menu.hidden = true; });
+  menu.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-menu]');
+    if (!b) return;
+    menu.hidden = true;
+    if (b.dataset.menu === 'logout') {
+      const r = await api('/api/logout', {}).catch(() => ({}));
+      if (r.redirect) { location.href = r.redirect; return; }
+      if (session.mode === 'password') showLogin(); else location.reload();
+    }
+    if (b.dataset.menu === 'connections') openConnections();
+    if (b.dataset.menu === 'compact') { document.body.classList.toggle('compact'); store.set('compact', document.body.classList.contains('compact')); }
+    if (b.dataset.menu === 'magnet') {
+      try {
+        navigator.registerProtocolHandler('magnet', `${location.origin}${location.pathname}?magnet=%s`);
+        toast('Magnet links will now open in Torrent Hub (confirm in your browser if asked)');
+      } catch (err) {
+        toast(`Your browser refused: ${err.message}. This usually needs HTTPS.`, true);
+      }
+    }
+  });
+  if (store.get('compact', false)) document.body.classList.add('compact');
+
+  // ---------- keyboard ----------
+  document.addEventListener('keydown', (e) => {
+    if ($('#app').hidden || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select')) return;
+    if (e.key === '/') { e.preventDefault(); $('#search').focus(); }
+    else if (e.key === 'a' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openAdd(); }
+    else if (e.key === 'Escape') { ui.selected.clear(); renderList(); }
+    else if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const id = e.key === '0' ? 'all' : (data.instances[Number(e.key) - 1] || {}).id;
+      if (id) switchTab(id);
+    }
+  });
+
+  // ---------- connections (admin) ----------
+  const URL_HINTS = {
+    transmission: ['http://transmission-movies:9091', 'container name + internal port; /transmission/rpc is added'],
+    qbittorrent: ['http://qbittorrent:8080', 'the Web UI address'],
+    deluge: ['http://deluge:8112', 'the Web UI address; uses the web UI password'],
+  };
+  let connections = [];
+  let editing = null; // connection being edited, or null for a new one
+
+  async function openConnections() {
+    try {
+      const r = await api('/api/connections');
+      connections = r.connections;
+      $('#connKeyNote').textContent = r.keySource === 'file'
+        ? 'Passwords are encrypted with a key stored in the data folder. Set HUB_SECRET_KEY to keep the key separate from the data.'
+        : 'Passwords are encrypted with HUB_SECRET_KEY.';
+      renderConnList();
+      if (!$('#connDialog').open) $('#connDialog').showModal();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function renderConnList() {
+    const box = $('#connList');
+    box.innerHTML = '';
+    if (!connections.length) { box.innerHTML = '<p class="conn-empty">No connections yet.</p>'; return; }
+    connections.forEach((c, i) => {
+      const live = data.instances.find((x) => x.id === c.id);
+      const row = document.createElement('div');
+      row.className = 'conn';
+      row.style.setProperty('--c', colors[c.id] || c.color || PALETTE[i % PALETTE.length]);
+      const status = !live ? '' : live.online ? `<span class="good">● online</span> · ` : `<span class="bad">● ${esc(live.error)}</span> · `;
+      row.innerHTML = `<div class="t">${esc(c.name)}<small>${esc(c.type)}</small></div>
+        <div class="u">${status}${esc(c.url)}${c.username ? ` · ${esc(c.username)}` : ''}${c.hasPassword ? ' · 🔒' : ''}</div>
+        <div class="acts">
+          <button class="btn" data-a="up" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button class="btn" data-a="down" title="Move down" ${i === connections.length - 1 ? 'disabled' : ''}>↓</button>
+          <button class="btn" data-a="edit">Edit</button>
+        </div>`;
+      row.addEventListener('click', async (e) => {
+        const a = e.target.closest('[data-a]');
+        if (!a) return;
+        if (a.dataset.a === 'edit') return openEditor(c);
+        const ids = connections.map((x) => x.id);
+        const j = a.dataset.a === 'up' ? i - 1 : i + 1;
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+        try {
+          connections = (await api('/api/connections/order', { ids })).connections;
+          renderConnList();
+          poll();
+        } catch (err) { toast(err.message, true); }
+      });
+      box.append(row);
+    });
+  }
+
+  const form = $('#connForm');
+  const fval = (name) => form.elements[name].value.trim();
+
+  function applyTypeUi() {
+    const type = form.elements.type.value;
+    $$('[data-only]', form).forEach((el) => { el.hidden = el.dataset.only !== type; });
+    $('#userField').hidden = type === 'deluge';
+    form.elements.url.placeholder = URL_HINTS[type][0];
+    $('#urlHint').textContent = `(${URL_HINTS[type][1]})`;
+  }
+  form.elements.type.addEventListener('change', applyTypeUi);
+
+  function openEditor(conn) {
+    editing = conn;
+    form.reset();
+    $('#connTestResult').innerHTML = '';
+    $('#connEditTitle').textContent = conn ? `Edit ${conn.name}` : 'Add connection';
+    form.elements.type.disabled = !!conn;
+    $('#connDelete').hidden = !conn;
+    $('#connDelete').textContent = 'Delete';
+    delete $('#connDelete').dataset.armed;
+    $('#clearPwRow').hidden = !(conn && conn.hasPassword);
+    form.elements.password.placeholder = conn && conn.hasPassword ? 'Saved – leave empty to keep' : '';
+    if (conn) {
+      for (const k of ['type', 'name', 'url', 'username', 'color', 'timeoutMs', 'rpcPath', 'fullSyncMs', 'daemonHost']) {
+        form.elements[k].value = conn[k] ?? '';
+      }
+      form.elements.paths.value = (conn.paths || []).join('\n');
+    }
+    form.querySelector('details').open = !!(conn && (conn.color || conn.paths?.length || conn.rpcPath || conn.daemonHost || conn.timeoutMs || conn.fullSyncMs));
+    applyTypeUi();
+    $('#connEdit').showModal();
+    form.elements.name.focus();
+  }
+
+  function formBody() {
+    const body = {
+      type: form.elements.type.value,
+      name: fval('name'),
+      url: fval('url'),
+      username: form.elements.type.value === 'deluge' ? '' : fval('username'),
+      color: fval('color'),
+      paths: form.elements.paths.value.split('\n').map((x) => x.trim()).filter(Boolean),
+      timeoutMs: fval('timeoutMs'),
+    };
+    if (body.type === 'transmission') { body.rpcPath = fval('rpcPath'); body.fullSyncMs = fval('fullSyncMs'); }
+    if (body.type === 'deluge') body.daemonHost = fval('daemonHost');
+    const pw = form.elements.password.value;
+    if (form.elements.clearPassword.checked) body.password = null;
+    else if (pw || !editing) body.password = pw;
+    return body;
+  }
+
+  $('#connTest').addEventListener('click', async () => {
+    const out = $('#connTestResult');
+    out.innerHTML = '<div>Testing…</div>';
+    try {
+      const body = formBody();
+      if (editing) body.id = editing.id;
+      if (body.password === null) body.password = '';
+      const r = await api('/api/connections/test', body);
+      out.innerHTML = '';
+      const d = document.createElement('div');
+      d.className = r.ok ? 'ok' : 'bad';
+      d.textContent = r.ok ? `✓ Connected: ${r.version} · ${r.torrents} torrents · ${r.latencyMs} ms` : `✕ ${r.error}`;
+      out.append(d);
+    } catch (e) {
+      out.innerHTML = '';
+      const d = document.createElement('div');
+      d.className = 'bad';
+      d.textContent = `✕ ${e.message}`;
+      out.append(d);
+    }
+  });
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#connSave');
+    btn.disabled = true;
+    try {
+      const body = formBody();
+      if (editing) { delete body.type; await api(`/api/connections/${encodeURIComponent(editing.id)}`, body, 'PUT'); }
+      else await api('/api/connections', body);
+      toast(editing ? `Saved ${body.name}` : `Added ${body.name}`);
+      metaCache.clear();
+      $('#connEdit').close();
+      await openConnections();
+      setTimeout(poll, 100);
+    } catch (err) {
+      $('#connTestResult').innerHTML = '';
+      const d = document.createElement('div');
+      d.className = 'bad';
+      d.textContent = `✕ ${err.message}`;
+      $('#connTestResult').append(d);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#connDelete').addEventListener('click', async () => {
+    const btn = $('#connDelete');
+    if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = 'Really delete?'; return; } // two-step confirm
+    try {
+      await api(`/api/connections/${encodeURIComponent(editing.id)}`, undefined, 'DELETE');
+      toast(`Deleted ${editing.name} (torrents in the client are untouched)`);
+      if (ui.tab === editing.id) switchTab('all');
+      $('#connEdit').close();
+      await openConnections();
+      setTimeout(poll, 100);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#connCancel').addEventListener('click', () => $('#connEdit').close());
+  $('#connAdd').addEventListener('click', () => openEditor(null));
+  $('#connClose').addEventListener('click', () => $('#connDialog').close());
+  $('#emptyConn').addEventListener('click', () => { openConnections().then(() => { if (!connections.length) openEditor(null); }); });
+
+  // ---------- boot ----------
+  (async () => {
+    try { session = await api('/api/session'); } catch { /* keep defaults */ }
+    const params = new URLSearchParams(location.search);
+    pendingMagnet = params.get('magnet');
+    if (!pendingMagnet) { try { pendingMagnet = sessionStorage.getItem('th.magnet'); sessionStorage.removeItem('th.magnet'); } catch { /* ignore */ } }
+    if (params.has('magnet')) history.replaceState(null, '', location.pathname + location.hash);
+    if (!session.authenticated) { needLogin(session.loginUrl); return; }
+    showApp();
+  })();
+})();

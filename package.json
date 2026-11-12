@@ -1,0 +1,12 @@
+{
+  "name": "torrent-hub",
+  "version": "1.0.0",
+  "description": "One web UI for many Transmission, qBittorrent and Deluge instances",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

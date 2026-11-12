@@ -1,0 +1,211 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+const { Hub } = require('./hub');
+const { Store, subkey } = require('./store');
+const { Auth } = require('./auth');
+
+const PORT = parseInt(process.env.PORT || '8080', 10);
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const LEGACY_CONFIG = process.env.CONFIG_PATH || path.join(__dirname, '..', 'config.json');
+const MAX_BODY = 64 * 1024 * 1024;
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+
+const store = new Store({ dataDir: DATA_DIR, legacyConfigPath: LEGACY_CONFIG });
+const auth = new Auth({ signingKey: subkey(store.master, 'session-signing') });
+const hub = new Hub(store.data.settings, store.runtimeInstances());
+const syncHub = () => hub.setInstances(store.runtimeInstances());
+
+// ---------- helpers ----------
+function send(req, res, status, body, headers = {}) {
+  let buf = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+  const h = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...headers };
+  if (!h['Content-Type']) h['Content-Type'] = 'application/json; charset=utf-8';
+  if (buf.length > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '') && /json|text|javascript|svg/.test(h['Content-Type'])) {
+    buf = zlib.gzipSync(buf, { level: 5 });
+    h['Content-Encoding'] = 'gzip';
+    h.Vary = 'Accept-Encoding';
+  }
+  h['Content-Length'] = buf.length;
+  res.writeHead(status, h);
+  res.end(req.method === 'HEAD' ? undefined : buf);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(Object.assign(new Error('body too large'), { status: 413 })); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(Object.assign(new Error('invalid JSON'), { status: 400 })); }
+    });
+    req.on('error', reject);
+  });
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.png': 'image/png', '.ico': 'image/x-icon' };
+const staticCache = new Map();
+function serveStatic(req, res, urlPath) {
+  let p = decodeURIComponent(urlPath);
+  if (p === '/' || p === '') p = '/index.html';
+  const file = path.normalize(path.join(PUBLIC_DIR, p));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' });
+  let entry = staticCache.get(file);
+  if (!entry) {
+    try { entry = { body: fs.readFileSync(file), type: MIME[path.extname(file)] || 'application/octet-stream' }; } catch { return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' }); }
+    if (process.env.NODE_ENV === 'production') staticCache.set(file, entry);
+  }
+  send(req, res, 200, entry.body, {
+    'Content-Type': entry.type,
+    'Cache-Control': 'no-cache',
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'",
+  });
+}
+
+// ---------- routes ----------
+const VALID_ACTIONS = new Set(['start', 'stop', 'recheck', 'reannounce', 'remove']);
+
+async function api(req, res, url) {
+  const route = `${req.method} ${url.pathname}`;
+
+  // CSRF guard: browsers can't add custom headers cross-site without a CORS preflight, which we never allow.
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-hub'] !== '1') return send(req, res, 403, { error: 'missing X-Hub header' });
+
+  if (route === 'GET /api/session') return send(req, res, 200, auth.sessionInfo(req), { 'Cache-Control': 'no-store' });
+
+  if (route === 'POST /api/login') {
+    if (auth.mode !== 'password') return send(req, res, 400, { error: `login is handled by ${auth.mode}` });
+    const { password } = await readJson(req);
+    const user = await auth.passwordLogin(req, password);
+    return send(req, res, 200, { ok: true }, { 'Set-Cookie': auth.sessionCookie(user) });
+  }
+
+  if (route === 'POST /api/logout') {
+    return send(req, res, 200, { ok: true, redirect: await auth.logoutUrl() }, { 'Set-Cookie': auth.clearSessionCookie() });
+  }
+
+  const user = auth.user(req);
+  if (!user) return send(req, res, 401, { error: 'not authenticated', loginUrl: auth.mode === 'oidc' ? '/auth/login' : null });
+
+  // ----- connections (admin only) -----
+  if (url.pathname === '/api/connections' || url.pathname.startsWith('/api/connections/')) {
+    if (!user.admin) return send(req, res, 403, { error: 'only admins can manage connections' });
+    const id = decodeURIComponent(url.pathname.slice('/api/connections/'.length));
+    if (route === 'GET /api/connections') return send(req, res, 200, { connections: store.list(), keySource: store.keySource });
+    if (route === 'POST /api/connections') {
+      const inst = store.create(await readJson(req));
+      syncHub();
+      console.log(`[connections] ${user.name} created "${inst.id}" (${inst.type} ${inst.url})`);
+      return send(req, res, 201, store.publicInstance(inst));
+    }
+    if (route === 'POST /api/connections/test') {
+      try {
+        return send(req, res, 200, await hub.test(store.draft(await readJson(req))));
+      } catch (e) {
+        if (e.status) throw e;
+        return send(req, res, 200, { ok: false, error: e.message });
+      }
+    }
+    if (route === 'POST /api/connections/order') {
+      const { ids } = await readJson(req);
+      if (!Array.isArray(ids)) return send(req, res, 400, { error: 'ids must be an array' });
+      store.reorder(ids.map(String));
+      syncHub();
+      return send(req, res, 200, { connections: store.list() });
+    }
+    if (req.method === 'PUT' && id) {
+      const inst = store.update(id, await readJson(req));
+      syncHub();
+      console.log(`[connections] ${user.name} updated "${id}"`);
+      return send(req, res, 200, store.publicInstance(inst));
+    }
+    if (req.method === 'DELETE' && id) {
+      store.remove(id);
+      syncHub();
+      console.log(`[connections] ${user.name} deleted "${id}"`);
+      return send(req, res, 200, { ok: true });
+    }
+    return send(req, res, 404, { error: 'not found' });
+  }
+
+  if (route === 'GET /api/state') return send(req, res, 200, await hub.state(url.searchParams.get('since')), { 'Cache-Control': 'no-store' });
+
+  if (route === 'POST /api/action') {
+    const { action, ids, deleteData } = await readJson(req);
+    if (!VALID_ACTIONS.has(action)) return send(req, res, 400, { error: 'unknown action' });
+    if (!Array.isArray(ids) || !ids.length) return send(req, res, 400, { error: 'no torrents selected' });
+    return send(req, res, 200, { results: await hub.action(action, ids, { deleteData: !!deleteData }) });
+  }
+
+  if (route === 'GET /api/meta') {
+    return send(req, res, 200, await hub.meta(url.searchParams.get('instance'), url.searchParams.has('fresh')));
+  }
+
+  if (route === 'POST /api/add') {
+    const body = await readJson(req);
+    const items = [];
+    for (const m of body.magnets || []) {
+      const s = String(m).trim();
+      if (/^(magnet:\?|https?:\/\/)/i.test(s)) items.push({ magnet: s });
+      else if (/^[a-f0-9]{40}$/i.test(s) || /^[a-z2-7]{32}$/i.test(s)) items.push({ magnet: `magnet:?xt=urn:btih:${s}` });
+    }
+    for (const f of body.files || []) {
+      if (f && typeof f.data === 'string' && f.data.length) items.push({ file: { name: String(f.name || 'file.torrent'), data: f.data } });
+    }
+    if (!items.length) return send(req, res, 400, { error: 'nothing to add' });
+    const str = (v) => (v == null ? '' : String(v).trim());
+    const targets = (Array.isArray(body.targets) ? body.targets : [])
+      .map((t) => (typeof t === 'string' ? { id: t } : { id: str(t && t.id), savePath: str(t && t.savePath), category: str(t && t.category) }))
+      .map((t) => ({ ...t, savePath: t.savePath || str(body.savePath), category: t.category || str(body.category) })); // top-level values act as defaults
+    if (!targets.length) return send(req, res, 400, { error: 'pick at least one target instance' });
+    const tags = (Array.isArray(body.tags) ? body.tags : str(body.tags).split(',')).map(str).filter(Boolean);
+    const shared = { tags, paused: !!body.paused, sequential: !!body.sequential, skipCheck: !!body.skipCheck, firstLast: !!body.firstLast };
+    return send(req, res, 200, { results: await hub.add(targets, items, shared) });
+  }
+
+  return send(req, res, 404, { error: 'not found' });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (url.pathname === '/healthz') return send(req, res, 200, { ok: true });
+    if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname === '/auth/login' && auth.mode === 'oidc') {
+      const [location, cookie] = await auth.oidcStart(url.searchParams.get('return'));
+      res.writeHead(302, { Location: location, 'Set-Cookie': cookie, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (url.pathname === '/auth/callback' && auth.mode === 'oidc') {
+      try {
+        const { user, returnTo } = await auth.oidcCallback(req, url);
+        console.log(`[auth] ${user.name} signed in${user.admin ? ' (admin)' : ''}`);
+        res.writeHead(302, { Location: returnTo, 'Set-Cookie': [auth.sessionCookie(user), auth.cookie('th_oidc', '', 0, '/auth')], 'Cache-Control': 'no-store' });
+        return res.end();
+      } catch (e) {
+        console.warn(`[auth] OIDC callback failed: ${e.message}`);
+        const msg = String(e.message).replace(/[<>&"]/g, '');
+        return send(req, res, 401, `<!doctype html><meta charset="utf-8"><title>Sign-in failed</title><body style="font-family:system-ui;padding:2em"><h1>Sign-in failed</h1><p>${msg}</p><p><a href="/auth/login">Try again</a></p>`, { 'Content-Type': 'text/html; charset=utf-8' });
+      }
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, { error: 'method not allowed' });
+    return serveStatic(req, res, url.pathname);
+  } catch (e) {
+    if (!e.status || e.status >= 500) console.error(`[${req.method} ${url.pathname}]`, e);
+    if (!res.headersSent) send(req, res, e.status || 500, { error: e.message || 'internal error' });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`torrent-hub listening on :${PORT} – auth: ${auth.mode}${auth.adminGroup ? ` (admins: ${auth.adminGroup})` : ''}, data: ${store.file}, ${hub.instances.length} connection(s)`);
+  if (auth.mode === 'none') console.warn('WARNING: AUTH_MODE is none – the UI is open to anyone who can reach it.');
+  if (store.keySource === 'file') console.warn(`NOTE: connection passwords are encrypted with ${path.join(DATA_DIR, 'secret.key')}. Set HUB_SECRET_KEY to keep the key out of the data volume.`);
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));

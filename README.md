@@ -1,0 +1,141 @@
+# Torrent Hub
+
+A single web UI for many **Transmission**, **qBittorrent** and **Deluge** instances. It shows all your torrents in one list, lets you run bulk actions across clients, and can add magnets or `.torrent` files to one or several instances at once. It works on desktop and phone, and you can add it to your home screen.
+
+- No dependencies: plain Node.js (≥ 20) and vanilla JS, so the image is about 50 MB.
+- The browser only talks to the hub. The hub talks to each client's API, so client passwords never reach the browser and CORS is not an issue.
+- Each instance is fetched in parallel with its own timeout, so an offline client never blocks the others. Results are cached briefly (`cacheMs`), so several open tabs or devices don't multiply the load.
+- Transmission: handles the `X-Transmission-Session-Id` 409 handshake and uses the compact `table` response format. Works with 2.x–4.1 (uses the legacy RPC, which 4.1 still supports).
+- qBittorrent: Web API v2, cookie login with automatic re-login. Supports both 4.x (`pause`/`resume`) and 5.x (`stop`/`start`).
+- Deluge: Web UI JSON-RPC. Logs in and connects the web UI to its daemon automatically. Supports 1.3 and 2.x.
+
+## How refreshing works
+
+The hub only moves what changed, on both sides:
+
+- **Client → hub.** Transmission is asked only for torrents active in the last minute (`ids: "recently-active"`), plus the ids of removed ones. qBittorrent uses `sync/maindata`, which sends only the fields that changed. Every `fullSyncMs` (default 60 s), and after every action, the hub does one full fetch as a safety net. Deluge's web API has no changes-only call, so Deluge is always fetched in full.
+- **Hub → browser.** Every torrent has a revision number. The browser sends its cursor, gets back only the torrents that changed plus a list of removed ids, and updates just those rows. A hub restart, or a browser that has been away longer than 10 minutes, gets a full list.
+- A tab that's hidden stops polling. If no browser is open, the hub doesn't poll the clients at all.
+
+## Setup
+
+```sh
+cp .env.example .env      # set HUB_SECRET_KEY and the login settings
+docker network create torrents   # if your clients/proxy don't already share a network
+mkdir -p data && sudo chown 1000:1000 data   # the container runs as uid 1000
+docker compose up -d --build
+```
+
+Then open the hub, go to **⋯ → Connections** and add your clients. Use the **container name and internal port** (e.g. `http://transmission-tv:9091`), not the host port, and press **Test** before saving.
+
+Coming from the earlier `config.json` version? Mount it at `/config/config.json` for the first start. It's imported once into the encrypted store, and after that you can remove it.
+
+### Where things are stored
+
+Everything lives in `/data`:
+
+| file | contents |
+|---|---|
+| `hub.json` | connections (type, URL, username, folders, colour, …) and settings. Mode `0600`, written atomically. |
+| `secret.key` | only if `HUB_SECRET_KEY` is **not** set: a generated encryption key |
+
+- Client passwords are encrypted in `hub.json` with AES-256-GCM. The key is derived from `HUB_SECRET_KEY`, or from `secret.key` if that isn't set. Set `HUB_SECRET_KEY` (or `HUB_SECRET_KEY_FILE` for Docker secrets) so a copy of the data folder alone doesn't reveal the passwords. **Back the key up**: without it, the stored passwords can't be decrypted and have to be re-entered.
+- The browser never receives a client password. The API only reports whether one is saved, and when editing, an empty password field means "keep the saved one".
+- Login sessions are signed with a key derived from the same secret, so they survive restarts. There is no session database.
+- UI preferences (tab, sort, which instances show in All) stay in each browser's local storage.
+
+### Transmission host whitelist
+
+When you reach Transmission by container name, it may answer **403/421** because of `rpc-host-whitelist`. Add the container names to the whitelist, or set `rpc-host-whitelist-enabled: false`, in each instance's `settings.json`. For linuxserver images you can use `HOST_WHITELIST`. Also make sure `rpc-whitelist` allows the hub's Docker subnet.
+
+## Login with Authentik
+
+Choose one with `AUTH_MODE`. In both Authentik modes, members of `ADMIN_GROUP` can manage connections and everyone else can only use the torrents. Leave `ADMIN_GROUP` empty to make every signed-in user an admin.
+
+### `AUTH_MODE=oidc` (recommended)
+
+The hub signs users in with Authentik directly, so your reverse proxy needs no special configuration.
+
+1. In Authentik: **Applications → Providers → Create → OAuth2/OpenID Provider**
+   - Client type: *Confidential*
+   - Redirect URI: `https://torrents.example.com/auth/callback` (your `PUBLIC_URL` + `/auth/callback`)
+   - Signing key: any certificate (RS256). Leaving it empty also works; tokens are then HS256-signed with the client secret.
+   - Scopes: the defaults (`openid`, `email`, `profile`). Authentik's `profile` scope includes `groups`.
+2. Create an **Application** that uses the provider, e.g. slug `torrent-hub`. Bind it to the users or groups who may sign in.
+3. In `.env`:
+   ```
+   AUTH_MODE=oidc
+   PUBLIC_URL=https://torrents.example.com
+   OIDC_ISSUER=https://auth.example.com/application/o/torrent-hub/
+   OIDC_CLIENT_ID=…
+   OIDC_CLIENT_SECRET=…        # or OIDC_CLIENT_SECRET_FILE
+   ADMIN_GROUP=torrent-admins
+   ```
+
+Sign-in uses the authorization-code flow with PKCE. The ID token is checked for signature, issuer, audience, expiry and nonce. **Sign out** also ends the Authentik session through its end-session endpoint.
+
+### `AUTH_MODE=proxy` (forward-auth outpost)
+
+Use this if your reverse proxy already runs Authentik's forward-auth (Traefik, Caddy, nginx, NPM). The hub reads `X-authentik-username` and `X-authentik-groups`, but **only from `TRUSTED_PROXIES`**. The same headers from any other IP are ignored, so make sure the hub's port isn't reachable except through the proxy.
+
+```
+AUTH_MODE=proxy
+TRUSTED_PROXIES=172.18.0.0/16      # your proxy's IP or Docker network
+ADMIN_GROUP=torrent-admins
+```
+
+### Other modes
+
+- `password`: a single `APP_PASSWORD`. After 5 failed attempts from an IP, that IP is locked out for 15 minutes. Set `TRUSTED_PROXIES` so the real client IP is used behind a proxy.
+- `none`: no login. Only use this when something else protects the hub.
+
+## Environment variables
+
+| var | default | |
+|---|---|---|
+| `HUB_SECRET_KEY` / `_FILE` | generated file | encrypts stored passwords and signs sessions |
+| `AUTH_MODE` | `password` if `APP_PASSWORD` is set, else `none` | `oidc`, `proxy`, `password`, `none` |
+| `ADMIN_GROUP` | – | Authentik group allowed to manage connections |
+| `PUBLIC_URL` | – | external URL (required for oidc; https makes cookies `Secure`) |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` / `_FILE` | – | oidc settings |
+| `OIDC_SCOPES`, `OIDC_USER_CLAIM`, `OIDC_GROUPS_CLAIM` | `openid profile email`, `preferred_username`, `groups` | |
+| `TRUSTED_PROXIES` | – | proxy IPs/CIDRs (required for proxy mode) |
+| `PROXY_USER_HEADER`, `PROXY_GROUPS_HEADER`, `PROXY_LOGOUT_URL` | Authentik defaults | |
+| `APP_PASSWORD` / `_FILE` | – | password mode |
+| `SESSION_DAYS` | `7` | |
+| `COOKIE_SECURE` | auto | force `Secure` cookies |
+| `DATA_DIR` | `/data` | |
+| `PORT` | `8080` | |
+
+## Using it
+
+- **Connections** (admins): **⋯ → Connections** lets you add, edit, test, reorder (which sets the tab order) and delete connections. Deleting a connection never touches the torrents in the client itself.
+- **Tabs**: **All** merges every instance into one list. Each instance also has its own tab, showing its version, latency, default folder and free space. Use **⚙** on the All tab to choose which instances appear in All. Hidden instances keep their own tab and their tab name is struck through. Keys `1`–`9` switch tabs and `0` returns to All. A tab can be bookmarked (`#tab=<id>`).
+- **Select** torrents (shift-click selects a range) and use Start / Stop / Recheck / Announce / Remove. Remove can optionally delete the data.
+- Click a row to see its path, hash, peers and error.
+- **Add**: paste magnets, URLs or info-hashes (one per line) and/or choose or drop `.torrent` files. Then tick the target instances. Each ticked instance gets its own:
+  - **download folder**: suggestions are your `paths`, the client's default, qBittorrent category folders, and the folders existing torrents use. Free space is shown per instance.
+  - **category / label**: a qBittorrent category, a Deluge label (needs the Label plugin) or a Transmission label (4.0+). Existing values are suggested. A new name is created automatically.
+
+  Shared options: **tags** (qBittorrent tags, which are also added as Transmission labels), **start paused**, **sequential download**, **skip hash check** and **first & last pieces first**. An option a client can't do is greyed out with a tooltip, and is reported per instance in the results:
+
+  | | Transmission | qBittorrent | Deluge |
+  |---|---|---|---|
+  | Folder, paused | ✓ | ✓ | ✓ |
+  | Category / label | label (4.0+) | category | label (Label plugin) |
+  | Tags | as labels (4.0+) | ✓ | – |
+  | Sequential download | 4.1+ | ✓ | 2.x |
+  | Skip hash check | – | ✓ | 2.x (seed mode) |
+  | First & last pieces first | – | ✓ | ✓ |
+
+  From an instance tab, the dialog preselects that instance.
+- Drop a `.torrent` file or paste a magnet link anywhere on the page to open the add dialog.
+- **⋯ → Handle magnet links**: registers the hub as your browser's magnet handler (requires HTTPS).
+- Shortcuts: `/` to search, `a` to add, `Esc` to clear the selection, `0`–`9` to switch tabs.
+
+## Development
+
+```sh
+DATA_DIR=./data AUTH_MODE=none node src/server.js
+npm test        # integration tests (fake Transmission/qBittorrent/Deluge) + auth tests (fake Authentik)
+```

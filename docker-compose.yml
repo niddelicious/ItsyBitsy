@@ -1,0 +1,18 @@
+services:
+  torrent-hub:
+    build: .
+    image: torrent-hub:latest
+    container_name: torrent-hub
+    restart: unless-stopped
+    ports:
+      - "8090:8080"
+    volumes:
+      - ./data:/data                               # connections + encrypted passwords (hub.json)
+      # - ./config.json:/config/config.json:ro     # optional: imported once on first start, then unused
+    env_file: .env
+    networks:
+      - torrents            # same network as your torrent containers (and your reverse proxy)
+
+networks:
+  torrents:
+    external: true

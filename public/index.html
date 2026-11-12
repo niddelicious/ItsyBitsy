@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1115">
+  <title>Torrent Hub</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login -->
+  <section id="login" class="login" hidden>
+    <form id="loginForm" class="login-card">
+      <img src="icon.svg" alt="" width="48" height="48">
+      <h1>Torrent Hub</h1>
+      <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" required>
+      <button class="btn primary" type="submit" id="loginSubmit">Sign in</button>
+      <p id="loginInfo" class="muted" hidden></p>
+      <p id="loginError" class="error-text"></p>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="app" hidden>
+    <header class="topbar">
+      <div class="brand"><img src="icon.svg" alt="" width="24" height="24"><span>Torrent Hub</span></div>
+      <div class="totals" id="totals"></div>
+      <div class="top-actions">
+        <button class="btn primary" id="addBtn" title="Add torrents (A)">＋ Add</button>
+        <button class="btn icon" id="menuBtn" aria-label="Menu">⋯</button>
+        <div class="menu" id="menu" hidden>
+          <div class="menu-user" id="menuUser" hidden></div>
+          <button data-menu="connections" id="connectionsItem" hidden>Connections…</button>
+          <button data-menu="magnet">Handle magnet links in this browser</button>
+          <button data-menu="compact">Toggle compact rows</button>
+          <button data-menu="logout" id="logoutItem">Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Instances"></nav>
+    <div class="mergepop" id="mergePop" hidden>
+      <strong>Show in “All”</strong>
+      <div id="mergeList"></div>
+    </div>
+    <div class="tabinfo" id="tabInfo" hidden></div>
+
+    <div class="toolbar">
+      <label class="check-all"><input type="checkbox" id="selectAll" aria-label="Select all visible"></label>
+      <input id="search" type="search" placeholder="Search name, label, path…  ( / )" autocomplete="off">
+      <select id="stateFilter" aria-label="State filter"></select>
+      <select id="sortBy" aria-label="Sort">
+        <option value="addedAt">Added</option>
+        <option value="name">Name</option>
+        <option value="progress">Progress</option>
+        <option value="dlSpeed">↓ Speed</option>
+        <option value="ulSpeed">↑ Speed</option>
+        <option value="size">Size</option>
+        <option value="ratio">Ratio</option>
+        <option value="eta">ETA</option>
+        <option value="instance">Instance</option>
+      </select>
+      <button class="btn icon" id="sortDir" title="Sort direction" aria-label="Sort direction">↓</button>
+    </div>
+
+    <main id="list" class="list" aria-live="off"></main>
+    <div id="empty" class="empty" hidden><p id="emptyText"></p><button class="btn primary" id="emptyConn" hidden>Add a connection</button></div>
+
+    <div class="selbar" id="selbar" hidden>
+      <span id="selCount"></span>
+      <div class="selbar-actions">
+        <button class="btn" data-act="start">▶ Start</button>
+        <button class="btn" data-act="stop">❚❚ Stop</button>
+        <button class="btn" data-act="recheck">⟳ Recheck</button>
+        <button class="btn" data-act="reannounce">📣 Announce</button>
+        <button class="btn danger" data-act="remove">✕ Remove</button>
+        <button class="btn ghost" data-act="clear">Clear</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add dialog -->
+  <dialog id="addDialog">
+    <form id="addForm" method="dialog" class="dlg">
+      <h2>Add torrents</h2>
+      <label class="field">
+        <span>Magnet links, URLs or info-hashes <small>(one per line)</small></span>
+        <textarea id="magnets" rows="4" placeholder="magnet:?xt=urn:btih:…"></textarea>
+      </label>
+      <div class="drop" id="drop">
+        <input type="file" id="fileInput" accept=".torrent,application/x-bittorrent" multiple hidden>
+        <button type="button" class="btn" id="pickFiles">Choose .torrent files</button>
+        <span>or drop them here</span>
+        <ul id="fileList" class="file-list"></ul>
+      </div>
+      <fieldset class="field">
+        <legend>Send to <button type="button" class="link" id="targetsAll">all</button> · <button type="button" class="link" id="targetsNone">none</button></legend>
+        <div id="targets" class="targets"></div>
+      </fieldset>
+      <label class="field" id="tagsField">
+        <span>Tags <small>(comma-separated – qBittorrent tags, Transmission labels)</small></span>
+        <input id="addTags" type="text" list="tagSuggestions" placeholder="e.g. 4k, keep" autocomplete="off">
+        <datalist id="tagSuggestions"></datalist>
+      </label>
+      <div class="opts">
+        <label class="inline"><input type="checkbox" id="addPaused"> Start paused</label>
+        <label class="inline"><input type="checkbox" id="addSequential"> Sequential download</label>
+        <label class="inline"><input type="checkbox" id="addSkipCheck"> Skip hash check</label>
+        <label class="inline"><input type="checkbox" id="addFirstLast"> First &amp; last pieces first</label>
+      </div>
+      <div id="addResults" class="results"></div>
+      <div class="dlg-actions">
+        <button type="button" class="btn ghost" value="cancel" id="addCancel">Close</button>
+        <button type="submit" class="btn primary" id="addSubmit">Add</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Remove dialog -->
+  <dialog id="removeDialog">
+    <form method="dialog" class="dlg">
+      <h2 id="removeTitle">Remove torrents</h2>
+      <p id="removeText"></p>
+      <label class="inline"><input type="checkbox" id="deleteData"> Also delete downloaded data</label>
+      <div class="dlg-actions">
+        <button class="btn ghost" value="cancel">Cancel</button>
+        <button class="btn danger" value="ok">Remove</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Connections list -->
+  <dialog id="connDialog">
+    <div class="dlg">
+      <h2>Connections</h2>
+      <div id="connList" class="conn-list"></div>
+      <p class="muted small" id="connKeyNote"></p>
+      <div class="dlg-actions">
+        <button type="button" class="btn primary" id="connAdd">＋ Add connection</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" id="connClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Connection editor -->
+  <dialog id="connEdit">
+    <form class="dlg" id="connForm" autocomplete="off">
+      <h2 id="connEditTitle">Add connection</h2>
+      <div class="grid2">
+        <label class="field"><span>Type</span>
+          <select name="type">
+            <option value="transmission">Transmission</option>
+            <option value="qbittorrent">qBittorrent</option>
+            <option value="deluge">Deluge</option>
+          </select>
+        </label>
+        <label class="field"><span>Name</span><input name="name" type="text" maxlength="60" required placeholder="Movies"></label>
+      </div>
+      <label class="field"><span>URL <small id="urlHint"></small></span><input name="url" type="text" required placeholder="http://transmission-movies:9091"></label>
+      <div class="grid2">
+        <label class="field" id="userField"><span>Username</span><input name="username" type="text" autocomplete="off"></label>
+        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password"></label>
+      </div>
+      <label class="inline" id="clearPwRow" hidden><input type="checkbox" name="clearPassword"> Remove the saved password</label>
+      <details>
+        <summary>Advanced</summary>
+        <div class="adv">
+          <div class="grid2">
+            <label class="field"><span>Tab colour <small>(e.g. #ff7eb6, empty = auto)</small></span><input name="color" type="text" maxlength="9"></label>
+            <label class="field"><span>Timeout <small>(ms)</small></span><input name="timeoutMs" type="number" min="500" placeholder="8000"></label>
+          </div>
+          <label class="field"><span>Favourite download folders <small>(one per line)</small></span><textarea name="paths" rows="3"></textarea></label>
+          <div class="grid2" data-only="transmission">
+            <label class="field"><span>RPC path</span><input name="rpcPath" type="text" placeholder="/transmission/rpc"></label>
+            <label class="field"><span>Full refresh every <small>(ms)</small></span><input name="fullSyncMs" type="number" min="500" placeholder="60000"></label>
+          </div>
+          <label class="field" data-only="deluge"><span>Daemon host <small>(empty = first in the web UI)</small></span><input name="daemonHost" type="text"></label>
+        </div>
+      </details>
+      <div id="connTestResult" class="results"></div>
+      <div class="dlg-actions">
+        <button type="button" class="btn danger" id="connDelete">Delete</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="connTest">Test</button>
+        <button type="button" class="btn ghost" id="connCancel">Cancel</button>
+        <button type="submit" class="btn primary" id="connSave">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

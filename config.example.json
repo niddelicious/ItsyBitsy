@@ -1,0 +1,12 @@
+{
+  "cacheMs": 1500,
+  "timeoutMs": 8000,
+  "instances": [
+    { "id": "tr1", "name": "Movies",  "type": "transmission", "url": "http://transmission-movies:9091", "username": "admin", "password": "${TR1_PASSWORD}" },
+    { "id": "tr2", "name": "TV",      "type": "transmission", "url": "http://transmission-tv:9091",     "username": "admin", "password": "${TR2_PASSWORD}" },
+    { "id": "tr3", "name": "Music",   "type": "transmission", "url": "http://transmission-music:9091",  "username": "admin", "password": "${TR3_PASSWORD}" },
+    { "id": "tr4", "name": "Linux",   "type": "transmission", "url": "http://transmission-linux:9091",  "username": "admin", "password": "${TR4_PASSWORD}" },
+    { "id": "qb",  "name": "qBit",    "type": "qbittorrent",  "url": "http://qbittorrent:8080",         "username": "admin", "password": "${QB_PASSWORD}" },
+    { "id": "dl",  "name": "Deluge",  "type": "deluge",       "url": "http://deluge:8112",              "password": "${DELUGE_PASSWORD}" }
+  ]
+}
