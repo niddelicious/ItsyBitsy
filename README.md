@@ -32,8 +32,24 @@ docker compose pull && docker compose up -d
 ```
 
 Updating later is `docker compose pull && docker compose up -d`. The image is built and pushed by
-`.gitea/workflows/image.yml` on every push to `main` (`:latest`, `:sha-<commit>`) and for `v*` tags
-(`:1.2.3`, `:1.2`); pin one of those tags in the compose file if you don't want to follow `main`.
+`.gitea/workflows/image.yml`:
+
+| trigger | image tags |
+|---|---|
+| push to `main` | `:latest`, `:sha-<commit>` |
+| tag `v1.2.3` | `:1.2.3`, `:1.2`, `:1`, `:sha-<commit>` |
+
+`:latest` follows `main`. To follow releases instead, pin e.g. `:1` (new minor and patch releases,
+no breaking ones) or an exact `:1.2.3` in the compose file. `/healthz` and the startup log show the
+running version.
+
+To release, bump the version and push the tag. `npm version` updates `package.json`, commits and
+creates the matching `v` tag; the workflow refuses tags that don't match `package.json`:
+
+```sh
+npm version patch   # or minor / major
+git push --follow-tags
+```
 To build from source instead, uncomment `build: .` and run `docker compose up -d --build`.
 
 Without `HUB_SECRET_KEY` (or with one shorter than 32 characters) the container exits at startup with

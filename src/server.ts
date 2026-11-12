@@ -14,6 +14,7 @@ const PORT = parseInt(process.env.PORT || '8080', 10);
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT_DIR, 'data');
 const LEGACY_CONFIG = process.env.CONFIG_PATH || path.join(ROOT_DIR, 'config.json');
 const MAX_BODY = 64 * 1024 * 1024;
+const VERSION = (JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')) as { version: string }).version;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const STATIC_DIR = path.join(ROOT_DIR, 'public');
 
@@ -190,7 +191,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
   try {
-    if (url.pathname === '/healthz') return send(req, res, 200, { ok: true });
+    if (url.pathname === '/healthz') return send(req, res, 200, { ok: true, version: VERSION });
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (url.pathname === '/auth/login' && auth.mode === 'oidc') {
       const [location, cookie] = await auth.oidcStart(url.searchParams.get('return'));
@@ -219,7 +220,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`itsybitsy listening on :${PORT} – auth: ${auth.mode}${auth.adminGroup ? ` (admins: ${auth.adminGroup})` : ''}, data: ${store.file}, ${hub.instances.length} connection(s)`);
+  console.log(`itsybitsy ${VERSION} listening on :${PORT} – auth: ${auth.mode}${auth.adminGroup ? ` (admins: ${auth.adminGroup})` : ''}, data: ${store.file}, ${hub.instances.length} connection(s)`);
   if (auth.mode === 'none') console.warn('WARNING: AUTH_MODE is none – the UI is open to anyone who can reach it.');
 });
 
