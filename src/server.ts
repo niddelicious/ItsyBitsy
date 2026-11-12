@@ -1,17 +1,21 @@
-'use strict';
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-const zlib = require('zlib');
-const { Hub } = require('./hub');
-const { Store, subkey } = require('./store');
-const { Auth } = require('./auth');
+import http, { type IncomingMessage, type ServerResponse, type OutgoingHttpHeaders } from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { Hub } from './hub';
+import { Store, subkey } from './store';
+import { Auth } from './auth';
+import { errorDetails } from './errors';
+import type { Action, AddItem, AddTarget } from './types';
+
+const ROOT_DIR = path.join(__dirname, '..', '..');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
-const LEGACY_CONFIG = process.env.CONFIG_PATH || path.join(__dirname, '..', 'config.json');
+const DATA_DIR = process.env.DATA_DIR || path.join(ROOT_DIR, 'data');
+const LEGACY_CONFIG = process.env.CONFIG_PATH || path.join(ROOT_DIR, 'config.json');
 const MAX_BODY = 64 * 1024 * 1024;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const STATIC_DIR = path.join(ROOT_DIR, 'public');
 
 const store = new Store({ dataDir: DATA_DIR, legacyConfigPath: LEGACY_CONFIG });
 const auth = new Auth({ signingKey: subkey(store.master, 'session-signing') });
@@ -19,11 +23,11 @@ const hub = new Hub(store.data.settings, store.runtimeInstances());
 const syncHub = () => hub.setInstances(store.runtimeInstances());
 
 // ---------- helpers ----------
-function send(req, res, status, body, headers = {}) {
+function send(req: IncomingMessage, res: ServerResponse, status: number, body: unknown, headers: OutgoingHttpHeaders = {}) {
   let buf = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
-  const h = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...headers };
+  const h: OutgoingHttpHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...headers };
   if (!h['Content-Type']) h['Content-Type'] = 'application/json; charset=utf-8';
-  if (buf.length > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '') && /json|text|javascript|svg/.test(h['Content-Type'])) {
+  if (buf.length > 1024 && /\bgzip\b/.test(String(req.headers['accept-encoding'] || '')) && /json|text|javascript|svg/.test(String(h['Content-Type']))) {
     buf = zlib.gzipSync(buf, { level: 5 });
     h['Content-Encoding'] = 'gzip';
     h.Vary = 'Accept-Encoding';
@@ -33,9 +37,9 @@ function send(req, res, status, body, headers = {}) {
   res.end(req.method === 'HEAD' ? undefined : buf);
 }
 
-function readJson(req) {
+function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    const chunks = [];
+    const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (c) => {
       size += c.length;
@@ -49,13 +53,14 @@ function readJson(req) {
   });
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.png': 'image/png', '.ico': 'image/x-icon' };
-const staticCache = new Map();
-function serveStatic(req, res, urlPath) {
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.png': 'image/png', '.ico': 'image/x-icon' };
+const staticCache = new Map<string, { body: Buffer; type: string }>();
+function serveStatic(req: IncomingMessage, res: ServerResponse, urlPath: string) {
   let p = decodeURIComponent(urlPath);
   if (p === '/' || p === '') p = '/index.html';
-  const file = path.normalize(path.join(PUBLIC_DIR, p));
-  if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' });
+  const dir = p === '/app.js' || p === '/app.js.map' ? PUBLIC_DIR : STATIC_DIR;
+  const file = path.normalize(path.join(dir, p));
+  if (!file.startsWith(dir + path.sep) || path.extname(file) === '.ts') return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' });
   let entry = staticCache.get(file);
   if (!entry) {
     try { entry = { body: fs.readFileSync(file), type: MIME[path.extname(file)] || 'application/octet-stream' }; } catch { return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' }); }
@@ -69,9 +74,9 @@ function serveStatic(req, res, urlPath) {
 }
 
 // ---------- routes ----------
-const VALID_ACTIONS = new Set(['start', 'stop', 'recheck', 'reannounce', 'remove']);
+const VALID_ACTIONS: Action[] = ['start', 'stop', 'recheck', 'reannounce', 'remove'];
 
-async function api(req, res, url) {
+async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const route = `${req.method} ${url.pathname}`;
 
   // CSRF guard: browsers can't add custom headers cross-site without a CORS preflight, which we never allow.
@@ -108,8 +113,8 @@ async function api(req, res, url) {
       try {
         return send(req, res, 200, await hub.test(store.draft(await readJson(req))));
       } catch (e) {
-        if (e.status) throw e;
-        return send(req, res, 200, { ok: false, error: e.message });
+        if (errorDetails(e).status) throw e;
+        return send(req, res, 200, { ok: false, error: errorDetails(e).message });
       }
     }
     if (route === 'POST /api/connections/order') {
@@ -137,9 +142,11 @@ async function api(req, res, url) {
   if (route === 'GET /api/state') return send(req, res, 200, await hub.state(url.searchParams.get('since')), { 'Cache-Control': 'no-store' });
 
   if (route === 'POST /api/action') {
-    const { action, ids, deleteData } = await readJson(req);
-    if (!VALID_ACTIONS.has(action)) return send(req, res, 400, { error: 'unknown action' });
+    const { action: rawAction, ids, deleteData } = await readJson(req);
+    const action = VALID_ACTIONS.find((a) => a === rawAction);
+    if (!action) return send(req, res, 400, { error: 'unknown action' });
     if (!Array.isArray(ids) || !ids.length) return send(req, res, 400, { error: 'no torrents selected' });
+    if (!ids.every((id): id is string => typeof id === 'string')) return send(req, res, 400, { error: 'ids must contain strings' });
     return send(req, res, 200, { results: await hub.action(action, ids, { deleteData: !!deleteData }) });
   }
 
@@ -149,18 +156,20 @@ async function api(req, res, url) {
 
   if (route === 'POST /api/add') {
     const body = await readJson(req);
-    const items = [];
-    for (const m of body.magnets || []) {
+    const items: AddItem[] = [];
+    if (body.magnets !== undefined && !Array.isArray(body.magnets)) return send(req, res, 400, { error: 'magnets must be an array' });
+    if (body.files !== undefined && !Array.isArray(body.files)) return send(req, res, 400, { error: 'files must be an array' });
+    for (const m of Array.isArray(body.magnets) ? body.magnets : []) {
       const s = String(m).trim();
       if (/^(magnet:\?|https?:\/\/)/i.test(s)) items.push({ magnet: s });
       else if (/^[a-f0-9]{40}$/i.test(s) || /^[a-z2-7]{32}$/i.test(s)) items.push({ magnet: `magnet:?xt=urn:btih:${s}` });
     }
-    for (const f of body.files || []) {
+    for (const f of Array.isArray(body.files) ? body.files : []) {
       if (f && typeof f.data === 'string' && f.data.length) items.push({ file: { name: String(f.name || 'file.torrent'), data: f.data } });
     }
     if (!items.length) return send(req, res, 400, { error: 'nothing to add' });
-    const str = (v) => (v == null ? '' : String(v).trim());
-    const targets = (Array.isArray(body.targets) ? body.targets : [])
+    const str = (v: unknown) => (v == null ? '' : String(v).trim());
+    const targets: AddTarget[] = (Array.isArray(body.targets) ? body.targets : [])
       .map((t) => (typeof t === 'string' ? { id: t } : { id: str(t && t.id), savePath: str(t && t.savePath), category: str(t && t.category) }))
       .map((t) => ({ ...t, savePath: t.savePath || str(body.savePath), category: t.category || str(body.category) })); // top-level values act as defaults
     if (!targets.length) return send(req, res, 400, { error: 'pick at least one target instance' });
@@ -173,7 +182,7 @@ async function api(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  const url = new URL(req.url || '/', 'http://localhost');
   try {
     if (url.pathname === '/healthz') return send(req, res, 200, { ok: true });
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
@@ -189,16 +198,17 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(302, { Location: returnTo, 'Set-Cookie': [auth.sessionCookie(user), auth.cookie('th_oidc', '', 0, '/auth')], 'Cache-Control': 'no-store' });
         return res.end();
       } catch (e) {
-        console.warn(`[auth] OIDC callback failed: ${e.message}`);
-        const msg = String(e.message).replace(/[<>&"]/g, '');
+        console.warn(`[auth] OIDC callback failed: ${errorDetails(e).message}`);
+        const msg = errorDetails(e).message.replace(/[<>&"]/g, '');
         return send(req, res, 401, `<!doctype html><meta charset="utf-8"><title>Sign-in failed</title><body style="font-family:system-ui;padding:2em"><h1>Sign-in failed</h1><p>${msg}</p><p><a href="/auth/login">Try again</a></p>`, { 'Content-Type': 'text/html; charset=utf-8' });
       }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, { error: 'method not allowed' });
     return serveStatic(req, res, url.pathname);
   } catch (e) {
-    if (!e.status || e.status >= 500) console.error(`[${req.method} ${url.pathname}]`, e);
-    if (!res.headersSent) send(req, res, e.status || 500, { error: e.message || 'internal error' });
+    const error = errorDetails(e);
+    if (!error.status || error.status >= 500) console.error(`[${req.method} ${url.pathname}]`, e);
+    if (!res.headersSent) send(req, res, error.status || 500, { error: error.message || 'internal error' });
   }
 });
 

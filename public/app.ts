@@ -1,7 +1,87 @@
-'use strict';
+import type { ApiError, ApiResponseFor, ClientType, ConnectionInput, HubMeta, HubState, HubTorrent, PublicConnection, SessionInfo } from '../src/types';
+
+declare global {
+  interface Window {
+    thStats: { polls: number; changed: number; removed: number; renderMs: number; full?: boolean };
+  }
+}
+
+interface Controls {
+  '#loginPassword': HTMLInputElement;
+  '#search': HTMLInputElement;
+  '#selectAll': HTMLInputElement;
+  '#deleteData': HTMLInputElement;
+  '#fileInput': HTMLInputElement;
+  '#addTags': HTMLInputElement;
+  '#addPaused': HTMLInputElement;
+  '#addSequential': HTMLInputElement;
+  '#addSkipCheck': HTMLInputElement;
+  '#addFirstLast': HTMLInputElement;
+  '#magnets': HTMLTextAreaElement;
+  '#stateFilter': HTMLSelectElement;
+  '#sortBy': HTMLSelectElement;
+  '#removeDialog': HTMLDialogElement;
+  '#addDialog': HTMLDialogElement;
+  '#connDialog': HTMLDialogElement;
+  '#connEdit': HTMLDialogElement;
+  '#connForm': HTMLFormElement;
+  '#loginForm': HTMLFormElement;
+  '#addForm': HTMLFormElement;
+  '#addSubmit': HTMLButtonElement;
+  '#connSave': HTMLButtonElement;
+  '#connDelete': HTMLButtonElement;
+  '.path': HTMLInputElement;
+  '.cat': HTMLInputElement;
+  'input[type=checkbox]': HTMLInputElement;
+}
+interface ConnectionFields {
+  type: HTMLSelectElement;
+  paths: HTMLTextAreaElement;
+  name: HTMLInputElement;
+  url: HTMLInputElement;
+  username: HTMLInputElement;
+  password: HTMLInputElement;
+  clearPassword: HTMLInputElement;
+  color: HTMLInputElement;
+  timeoutMs: HTMLInputElement;
+  rpcPath: HTMLInputElement;
+  fullSyncMs: HTMLInputElement;
+  daemonHost: HTMLInputElement;
+}
+interface RowRefs {
+  cb: HTMLInputElement;
+  name: HTMLElement;
+  badge: HTMLElement;
+  state: HTMLElement;
+  pct: HTMLElement;
+  lbl: HTMLElement;
+  bar: HTMLElement;
+  fill: HTMLElement;
+  size: HTMLElement;
+  dl: HTMLElement;
+  ul: HTMLElement;
+  eta: HTMLElement;
+  ratio: HTMLElement;
+  details: HTMLElement;
+}
+type TorrentRow = HTMLDivElement & { refs: RowRefs; cache: Record<string, unknown> };
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function eventTarget(event: Event): HTMLElement {
+  if (!(event.target instanceof HTMLElement)) throw new Error('Expected an HTML event target');
+  return event.target;
+}
+
 (() => {
-  const $ = (s, r = document) => r.querySelector(s);
-  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  function $<S extends string>(s: S, r: ParentNode = document): S extends keyof Controls ? Controls[S] : HTMLElement {
+    const el = r.querySelector(s);
+    if (!el) throw new Error(`Missing UI element: ${s}`);
+    return el as S extends keyof Controls ? Controls[S] : HTMLElement;
+  }
+  const $$ = (s: string, r: ParentNode = document) => [...r.querySelectorAll<HTMLElement>(s)];
   const POLL_MS = 2000;
   const PALETTE = ['#5b8cff', '#f2994a', '#3ccf8e', '#c77dff', '#f25f5c', '#2ec4d6', '#f0b429', '#ff7eb6'];
   const STATES = [
@@ -9,46 +89,46 @@
     ['completed', 'Completed'], ['paused', 'Paused'], ['queued', 'Queued'], ['checking', 'Checking'],
     ['metadata', 'Fetching metadata'], ['error', 'Error'],
   ];
-  const STATE_LABEL = { downloading: 'Downloading', seeding: 'Seeding', completed: 'Completed', paused: 'Paused', queued: 'Queued', checking: 'Checking', metadata: 'Metadata', moving: 'Moving', error: 'Error', unknown: 'Unknown' };
+  const STATE_LABEL: Record<string, string> = { downloading: 'Downloading', seeding: 'Seeding', completed: 'Completed', paused: 'Paused', queued: 'Queued', checking: 'Checking', metadata: 'Metadata', moving: 'Moving', error: 'Error', unknown: 'Unknown' };
 
   // ---------- persisted UI prefs ----------
   const store = {
-    get(k, d) { try { const v = localStorage.getItem('th.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem('th.' + k, JSON.stringify(v)); } catch { /* ignore */ } },
+    get<T>(k: string, d: T): T { try { const v = localStorage.getItem('th.' + k); return v === null ? d : JSON.parse(v) as T; } catch { return d; } },
+    set(k: string, v: unknown) { try { localStorage.setItem('th.' + k, JSON.stringify(v)); } catch { /* ignore */ } },
   };
 
   const ui = {
     search: '',
-    state: store.get('state', 'all'),
-    sortBy: store.get('sortBy', 'addedAt'),
-    sortDir: store.get('sortDir', 'desc'),
+    state: store.get<string>('state', 'all'),
+    sortBy: store.get<keyof HubTorrent>('sortBy', 'addedAt'),
+    sortDir: store.get<string>('sortDir', 'desc'),
     tab: (location.hash.match(/^#tab=([\w-]+)/) || [])[1] || store.get('tab', 'all'),
-    excluded: new Set(store.get('excluded', [])), // instances hidden from the merged "All" tab
-    selected: new Set(),
-    open: new Set(),
+    excluded: new Set(store.get<string[]>('excluded', [])), // instances hidden from the merged "All" tab
+    selected: new Set<string>(),
+    open: new Set<string>(),
     lastIndex: -1,
   };
-  let data = { instances: [], torrents: [] };
-  let visible = [];
-  let colors = {};
-  let pollTimer = null;
-  let pendingMagnet = null;
-  const rows = new Map();
-  const metaCache = new Map(); // instanceId -> { at, data }
+  let data: Pick<HubState, 'instances' | 'torrents'> = { instances: [], torrents: [] };
+  let visible: HubTorrent[] = [];
+  let colors: Record<string, string> = {};
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingMagnet: string | null = null;
+  const rows = new Map<string, TorrentRow>();
+  const metaCache = new Map<string, { at: number; data: HubMeta | null }>(); // instanceId -> { at, data }
 
   /** Which instances the current tab shows. */
-  const inView = (id) => (ui.tab === 'all' ? !ui.excluded.has(id) : id === ui.tab);
+  const inView = (id: string) => (ui.tab === 'all' ? !ui.excluded.has(id) : id === ui.tab);
 
   // ---------- formatting ----------
   const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  function bytes(n) {
+  function bytes(n: number) {
     if (!n || n < 0) return '0 B';
     const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), UNITS.length - 1);
     const v = n / 1024 ** i;
     return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${UNITS[i]}`;
   }
-  const speed = (n) => (n > 0 ? bytes(n) + '/s' : '');
-  function eta(s) {
+  const speed = (n: number) => (n > 0 ? bytes(n) + '/s' : '');
+  function eta(s: number | null) {
     if (s == null || s < 0) return '';
     if (s < 60) return `${s}s`;
     if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
@@ -56,24 +136,25 @@
     const d = Math.floor(s / 86400);
     return d > 365 ? '∞' : `${d}d ${Math.floor((s % 86400) / 3600)}h`;
   }
-  const pct = (p) => `${(Math.floor((p || 0) * 1000) / 10).toFixed(p >= 1 ? 0 : 1)}%`;
-  const date = (t) => (t ? new Date(t * 1000).toLocaleString() : '–');
+  const pct = (p: number) => `${(Math.floor((p || 0) * 1000) / 10).toFixed(p >= 1 ? 0 : 1)}%`;
+  const date = (t: number) => (t ? new Date(t * 1000).toLocaleString() : '–');
 
   // ---------- API ----------
   /** api(path) = GET; api(path, body) = POST; api(path, body, 'PUT'|'DELETE'). */
-  async function api(path, body, method) {
-    const opts = body === undefined && !method
+  async function api<const P extends string, T = ApiResponseFor<P>>(path: P, body?: unknown, method?: string): Promise<T> {
+    const opts: RequestInit = body === undefined && !method
       ? { headers: {} }
       : { method: method || 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub': '1' }, body: JSON.stringify(body ?? {}) };
     opts.credentials = 'same-origin';
     const res = await fetch(path, opts);
-    const json = await res.json().catch(() => ({}));
-    if (res.status === 401 && path !== '/api/login') { needLogin(json.loginUrl); throw new Error('not authenticated'); }
-    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-    return json;
+    const json: unknown = await res.json();
+    const error = json as Partial<ApiError>;
+    if (res.status === 401 && path !== '/api/login') { needLogin(error.loginUrl); throw new Error('not authenticated'); }
+    if (!res.ok) throw new Error(error.error || `HTTP ${res.status}`);
+    return json as T;
   }
 
-  function toast(msg, bad) {
+  function toast(msg: string, bad = false) {
     const el = document.createElement('div');
     el.className = 'toast' + (bad ? ' bad' : '');
     el.textContent = msg;
@@ -82,10 +163,10 @@
   }
 
   // ---------- auth ----------
-  let session = { mode: 'none', admin: true, canLogout: false };
+  let session: SessionInfo = { mode: 'none', admin: true, canLogout: false, authenticated: false, user: null, loginUrl: null };
 
   /** Not signed in: OIDC goes to Authentik, password shows the form, proxy explains. */
-  function needLogin(loginUrl) {
+  function needLogin(loginUrl?: string | null) {
     clearTimeout(pollTimer);
     if (session.mode === 'oidc' || loginUrl) {
       if (pendingMagnet) { try { sessionStorage.setItem('th.magnet', pendingMagnet); } catch { /* ignore */ } }
@@ -132,13 +213,13 @@
       session = await api('/api/session');
       showApp();
     } catch (err) {
-      $('#loginError').textContent = err.message;
+      $('#loginError').textContent = errorMessage(err);
     }
   });
 
   // ---------- polling ----------
-  let cursor = null;
-  const torrentMap = new Map();
+  let cursor: string | null = null;
+  const torrentMap = new Map<string, HubTorrent>();
   // Exposed for debugging/benchmarks: how much the last poll changed and how long rendering took.
   window.thStats = { polls: 0, changed: 0, removed: 0, renderMs: 0 };
 
@@ -147,7 +228,7 @@
     if (document.hidden) return;
     try {
       // Changes-only: send our cursor, get back just the torrents that changed since then.
-      const res = await api('/api/state' + (cursor ? `?since=${encodeURIComponent(cursor)}` : ''));
+      const res = await api(`/api/state${cursor ? `?since=${encodeURIComponent(cursor)}` : ''}`);
       if (res.full) torrentMap.clear();
       for (const t of res.torrents) torrentMap.set(t.id, t);
       for (const id of res.removed) torrentMap.delete(id);
@@ -158,7 +239,7 @@
       render(listChanged);
       Object.assign(window.thStats, { polls: window.thStats.polls + 1, changed: res.torrents.length, removed: res.removed.length, full: res.full, renderMs: performance.now() - t0 });
     } catch (e) {
-      if (e.message === 'not authenticated') return;
+      if (errorMessage(e) === 'not authenticated') return;
       $('#totals').textContent = 'Hub unreachable – retrying…';
     }
     pollTimer = setTimeout(poll, POLL_MS);
@@ -187,7 +268,7 @@
     const count = data.torrents.filter((t) => inView(t.instance)).length;
     const el = $('#totals');
     el.innerHTML = '';
-    const mk = (cls, txt) => { const s = document.createElement('span'); s.className = cls; s.textContent = txt; el.append(s); };
+    const mk = (cls: string, txt: string) => { const s = document.createElement('span'); s.className = cls; s.textContent = txt; el.append(s); };
     mk('dl', `↓ ${bytes(dl)}/s`);
     mk('ul', `↑ ${bytes(ul)}/s`);
     mk('', `${count} torrents · ${online}/${shown.length} online`);
@@ -195,7 +276,7 @@
   }
 
   // ---------- tabs ----------
-  function tabEl(id) {
+  function tabEl(id: string) {
     const tab = document.createElement('button');
     tab.className = 'tab' + (id === 'all' ? ' all' : '');
     tab.dataset.id = id;
@@ -233,7 +314,7 @@
         $('.sub', tab).textContent = `↓ ${bytes(dl)}/s  ↑ ${bytes(ul)}/s · ${n}`;
         return;
       }
-      const inst = data.instances.find((i) => i.id === id);
+      const inst = data.instances.find((i) => i.id === id)!;
       tab.style.setProperty('--c', colors[id]);
       tab.classList.toggle('offline', !inst.online);
       tab.classList.toggle('excluded', ui.excluded.has(id));
@@ -245,7 +326,7 @@
     existing.forEach((t) => t.remove());
   }
 
-  function switchTab(id) {
+  function switchTab(id: string) {
     if (ui.tab === id) return;
     ui.tab = id;
     ui.selected.clear();
@@ -282,17 +363,18 @@
   }
   document.addEventListener('click', (e) => {
     const pop = $('#mergePop');
-    if (!pop.hidden && !e.target.closest('#mergePop, .gear')) pop.hidden = true;
+    if (!pop.hidden && !eventTarget(e).closest('#mergePop, .gear')) pop.hidden = true;
   });
 
-  async function loadMeta(id, fresh) {
+  async function loadMeta(id: string, fresh = false) {
     const c = metaCache.get(id);
-    if (!fresh && c && Date.now() - c.at < 60000) return c.data;
+    if (!fresh && c?.data && Date.now() - c.at < 60000) return c.data;
     const m = await api(`/api/meta?instance=${encodeURIComponent(id)}${fresh ? '&fresh' : ''}`);
     metaCache.set(id, { at: Date.now(), data: m });
     return m;
   }
 
+  let loadingTabInfo = false;
   function renderTabInfo() {
     const box = $('#tabInfo');
     document.body.classList.toggle('single', ui.tab !== 'all');
@@ -302,9 +384,9 @@
     box.hidden = false;
     const cached = metaCache.get(inst.id);
     const m = cached && cached.data;
-    if (inst.online && (!cached || Date.now() - cached.at > 60000) && !renderTabInfo.loading) {
-      renderTabInfo.loading = true; // refresh default folder / free space about once a minute
-      loadMeta(inst.id).catch(() => metaCache.set(inst.id, { at: Date.now(), data: null })).finally(() => { renderTabInfo.loading = false; renderTabInfo(); });
+    if (inst.online && (!cached || Date.now() - cached.at > 60000) && !loadingTabInfo) {
+      loadingTabInfo = true; // refresh default folder / free space about once a minute
+      loadMeta(inst.id).catch(() => metaCache.set(inst.id, { at: Date.now(), data: null })).finally(() => { loadingTabInfo = false; renderTabInfo(); });
     }
     const parts = inst.online
       ? [
@@ -319,8 +401,8 @@
     if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
   }
 
-  const isActive = (t) => t.dlSpeed > 0 || t.ulSpeed > 0;
-  function matchState(t, s) {
+  const isActive = (t: HubTorrent) => t.dlSpeed > 0 || t.ulSpeed > 0;
+  function matchState(t: HubTorrent, s: string) {
     if (s === 'all') return true;
     if (s === 'active') return isActive(t);
     return t.state === s;
@@ -357,14 +439,14 @@
     list.sort((a, b) => {
       let x = a[key], y = b[key];
       if (key === 'instance') { x = names[a.instance]; y = names[b.instance]; }
-      if (key === 'eta') { x = x < 0 ? Infinity : x; y = y < 0 ? Infinity : y; }
-      const r = typeof x === 'string' ? x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }) : (x || 0) - (y || 0);
+      if (key === 'eta') { x = Number(x) < 0 ? Infinity : x; y = Number(y) < 0 ? Infinity : y; }
+      const r = typeof x === 'string' ? x.localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' }) : Number(x || 0) - Number(y || 0);
       return r * dir || a.name.localeCompare(b.name);
     });
     return list;
   }
 
-  function createRow(id) {
+  function createRow(id: string): TorrentRow {
     const el = document.createElement('div');
     el.className = 'row';
     el.dataset.id = id;
@@ -377,24 +459,23 @@
       </div>
       <div class="stats"><span class="size"></span><span class="dl"></span><span class="ul"></span><span class="eta"></span><span class="ratio"></span></div>
       <div class="details"></div>`;
-    el.refs = {
-      cb: el.firstElementChild, name: $('.name', el), badge: $('.badge', el), state: $('.state', el),
+    const refs: RowRefs = {
+      cb: $('input[type=checkbox]', el), name: $('.name', el), badge: $('.badge', el), state: $('.state', el),
       pct: $('.pct', el), lbl: $('.lbl', el), bar: $('.bar', el), fill: $('.bar i', el),
       size: $('.size', el), dl: $('.dl', el), ul: $('.ul', el), eta: $('.eta', el), ratio: $('.ratio', el),
       details: $('.details', el),
     };
-    el.cache = {};
-    return el;
+    return Object.assign(el, { refs, cache: {} });
   }
 
   /** Only touch the DOM when a value actually changed – keeps large lists cheap to refresh. */
-  function set(el, key, node, value, prop = 'textContent') {
+  function set(el: TorrentRow, key: string, node: HTMLElement, value: string, prop: 'textContent' | 'title' | 'className' | 'innerHTML' = 'textContent') {
     if (el.cache[key] === value) return;
     el.cache[key] = value;
     node[prop] = value;
   }
 
-  function updateRow(el, t, instName) {
+  function updateRow(el: TorrentRow, t: HubTorrent, instName: string) {
     const r = el.refs;
     if (el.cache.color !== colors[t.instance]) { el.cache.color = colors[t.instance]; el.style.setProperty('--c', colors[t.instance]); }
     set(el, 'name', r.name, t.name);
@@ -435,7 +516,7 @@
     const alive = new Set(data.torrents.map((t) => t.id));
     for (const id of ui.selected) if (!alive.has(id)) ui.selected.delete(id);
 
-    const keep = new Set();
+    const keep = new Set<string>();
     visible.forEach((t, i) => {
       let el = rows.get(t.id);
       if (!el) { el = createRow(t.id); rows.set(t.id, el); }
@@ -472,18 +553,20 @@
     all.indeterminate = visSel > 0 && visSel < visible.length;
   }
 
-  function esc(s) {
-    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function esc(s: unknown) {
+    const entities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    return String(s ?? '').replace(/[&<>"']/g, (c) => entities[c]);
   }
 
   // ---------- list interaction ----------
   $('#list').addEventListener('click', (e) => {
-    const el = e.target.closest('.row');
+    const target = eventTarget(e);
+    const el = target.closest<HTMLElement>('.row');
     if (!el) return;
-    const id = el.dataset.id;
+    const id = el.dataset.id!;
     const idx = visible.findIndex((t) => t.id === id);
-    if (e.target.type === 'checkbox') {
-      const on = e.target.checked;
+    if (target instanceof HTMLInputElement && target.type === 'checkbox') {
+      const on = target.checked;
       if (e.shiftKey && ui.lastIndex >= 0) {
         const [a, b] = [Math.min(ui.lastIndex, idx), Math.max(ui.lastIndex, idx)];
         for (let i = a; i <= b; i++) on ? ui.selected.add(visible[i].id) : ui.selected.delete(visible[i].id);
@@ -491,7 +574,7 @@
         on ? ui.selected.add(id) : ui.selected.delete(id);
       }
       ui.lastIndex = idx;
-    } else if (e.target.closest('.details')) {
+    } else if (eventTarget(e).closest('.details')) {
       return; // allow selecting text in details
     } else {
       ui.open.has(id) ? ui.open.delete(id) : ui.open.add(id);
@@ -499,15 +582,15 @@
     renderList();
   });
 
-  $('#selectAll').addEventListener('change', (e) => {
-    for (const t of visible) e.target.checked ? ui.selected.add(t.id) : ui.selected.delete(t.id);
+  $('#selectAll').addEventListener('change', () => {
+    for (const t of visible) $('#selectAll').checked ? ui.selected.add(t.id) : ui.selected.delete(t.id);
     renderList();
   });
 
-  $('#search').addEventListener('input', (e) => { ui.search = e.target.value; renderList(); });
-  $('#stateFilter').addEventListener('change', (e) => { ui.state = e.target.value; store.set('state', ui.state); renderList(); });
+  $('#search').addEventListener('input', () => { ui.search = $('#search').value; renderList(); });
+  $('#stateFilter').addEventListener('change', () => { ui.state = $('#stateFilter').value; store.set('state', ui.state); renderList(); });
   $('#sortBy').value = ui.sortBy;
-  $('#sortBy').addEventListener('change', (e) => { ui.sortBy = e.target.value; store.set('sortBy', ui.sortBy); renderList(); });
+  $('#sortBy').addEventListener('change', () => { ui.sortBy = $('#sortBy').value as keyof HubTorrent; store.set('sortBy', ui.sortBy); renderList(); });
   const sortDirBtn = $('#sortDir');
   sortDirBtn.textContent = ui.sortDir === 'asc' ? '↑' : '↓';
   sortDirBtn.addEventListener('click', () => {
@@ -519,9 +602,9 @@
 
   // ---------- bulk actions ----------
   $('#selbar').addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-act]');
+    const btn = eventTarget(e).closest<HTMLButtonElement>('[data-act]');
     if (!btn) return;
-    const act = btn.dataset.act;
+    const act = btn.dataset.act!;
     if (act === 'clear') { ui.selected.clear(); renderList(); return; }
     const ids = [...ui.selected];
     let deleteData = false;
@@ -540,14 +623,14 @@
       failed.forEach((r) => toast(`${names[r.instance] || r.instance}: ${r.error}`, true));
       if (act === 'remove') ui.selected.clear();
     } catch (err) {
-      toast(err.message, true);
+      toast(errorMessage(err), true);
     } finally {
       btn.disabled = false;
       setTimeout(poll, 400);
     }
   });
 
-  function confirmRemove(n) {
+  function confirmRemove(n: number): Promise<boolean> {
     const dlg = $('#removeDialog');
     $('#removeTitle').textContent = `Remove ${n} torrent${n === 1 ? '' : 's'}?`;
     $('#removeText').textContent = 'They will be removed from their clients.';
@@ -559,10 +642,10 @@
 
   // ---------- add dialog ----------
   const addDlg = $('#addDialog');
-  let pendingFiles = [];
-  let targets = new Set(store.get('targets', []));
+  let pendingFiles: File[] = [];
+  let targets = new Set(store.get<string[]>('targets', []));
 
-  function openAdd({ magnets = '', files = [] } = {}) {
+  function openAdd({ magnets = '', files = [] }: { magnets?: string; files?: File[] } = {}) {
     $('#addResults').innerHTML = '';
     if (magnets) $('#magnets').value = ($('#magnets').value ? $('#magnets').value.trim() + '\n' : '') + magnets;
     addFiles(files);
@@ -574,7 +657,7 @@
     data.instances.filter((i) => i.online).forEach((i) => loadMeta(i.id).then(() => addDlg.open && renderTargetMeta(i.id)).catch(() => {}));
   }
 
-  const targetOpts = {}; // instanceId -> { savePath, category } typed in this dialog session
+  const targetOpts: Record<string, { savePath: string; category: string }> = {}; // instanceId -> { savePath, category } typed in this dialog session
 
   function renderTargets() {
     const box = $('#targets');
@@ -617,11 +700,11 @@
   }
 
   /** Fill folder/category suggestions and free space once the instance's meta has loaded. */
-  function renderTargetMeta(id) {
-    const card = $(`#targets .target[data-id="${CSS.escape(id)}"]`);
+  function renderTargetMeta(id: string) {
+    const card = document.querySelector<HTMLElement>(`#targets .target[data-id="${CSS.escape(id)}"]`);
     const m = (metaCache.get(id) || {}).data;
     if (!card || !m) return;
-    const fill = (dl, values) => {
+    const fill = (dl: HTMLElement, values: string[]) => {
       dl.innerHTML = '';
       values.forEach((v) => dl.append(new Option(v, v)));
     };
@@ -639,8 +722,8 @@
   }
 
   /** qBittorrent categories can carry their own folder: show it as the placeholder. */
-  function applyCategoryPath(id) {
-    const card = $(`#targets .target[data-id="${CSS.escape(id)}"]`);
+  function applyCategoryPath(id: string) {
+    const card = document.querySelector<HTMLElement>(`#targets .target[data-id="${CSS.escape(id)}"]`);
     const m = (metaCache.get(id) || {}).data;
     if (!card || !m) return;
     const catPath = m.categoryPaths && m.categoryPaths[$('.cat', card).value.trim()];
@@ -649,15 +732,15 @@
 
   /** Grey out options none of the selected targets support, and offer known tags. */
   function updateOptionHints() {
-    const metas = [...targets].map((id) => (metaCache.get(id) || {}).data).filter(Boolean);
-    const supported = (k) => !metas.length || metas.some((m) => m.supports[k]);
-    const hint = (k) => {
+    const metas = [...targets].map((id) => metaCache.get(id)?.data).filter((m): m is HubMeta => !!m);
+    const supported = (k: keyof HubMeta['supports']) => !metas.length || metas.some((m) => m.supports[k]);
+    const hint = (k: keyof HubMeta['supports']) => {
       const names = [...targets].filter((id) => { const m = (metaCache.get(id) || {}).data; return m && !m.supports[k]; })
         .map((id) => (data.instances.find((i) => i.id === id) || {}).name);
       return names.length ? `Not supported by: ${names.join(', ')}` : '';
     };
-    [['addSequential', 'sequential'], ['addSkipCheck', 'skipCheck'], ['addFirstLast', 'firstLast']].forEach(([el, k]) => {
-      const label = $(`#${el}`).closest('label');
+    ([['addSequential', 'sequential'], ['addSkipCheck', 'skipCheck'], ['addFirstLast', 'firstLast']] as const).forEach(([el, k]) => {
+      const label = $(`#${el}`).closest('label')!;
       label.style.opacity = supported(k) ? '' : '.45';
       label.title = hint(k);
     });
@@ -672,7 +755,7 @@
   $('#targetsAll').addEventListener('click', () => { data.instances.forEach((i) => targets.add(i.id)); store.set('targets', [...targets]); renderTargets(); });
   $('#targetsNone').addEventListener('click', () => { targets.clear(); store.set('targets', []); renderTargets(); });
 
-  function readB64(file) {
+  function readB64(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(String(r.result).split(',')[1] || '');
@@ -681,7 +764,7 @@
     });
   }
 
-  function addFiles(files) {
+  function addFiles(files: File[]) {
     for (const f of files) {
       if (!/\.torrent$/i.test(f.name) && f.type !== 'application/x-bittorrent') { toast(`Skipped ${f.name} (not a .torrent)`, true); continue; }
       if (!pendingFiles.some((p) => p.name === f.name && p.size === f.size)) pendingFiles.push(f);
@@ -706,26 +789,26 @@
   $('#addBtn').addEventListener('click', () => openAdd());
   $('#addCancel').addEventListener('click', () => addDlg.close());
   $('#pickFiles').addEventListener('click', () => $('#fileInput').click());
-  $('#fileInput').addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; });
+  $('#fileInput').addEventListener('change', () => { addFiles([...($('#fileInput').files || [])]); $('#fileInput').value = ''; });
 
   const drop = $('#drop');
   ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, () => drop.classList.remove('over')));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); addFiles([...e.dataTransfer.files]); });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); addFiles([...(e.dataTransfer?.files || [])]); });
 
   // Drop .torrent files or magnet text anywhere on the page.
   document.addEventListener('dragover', (e) => { if (!$('#app').hidden) e.preventDefault(); });
   document.addEventListener('drop', (e) => {
     if ($('#app').hidden) return;
     e.preventDefault();
-    const files = [...(e.dataTransfer.files || [])];
-    const text = e.dataTransfer.getData('text/plain');
+    const files = [...(e.dataTransfer?.files || [])];
+    const text = e.dataTransfer?.getData('text/plain') || '';
     if (files.length || /magnet:\?/.test(text)) openAdd({ files, magnets: /magnet:\?/.test(text) ? text : '' });
   });
   // Paste a magnet link anywhere (outside inputs) to add it.
   document.addEventListener('paste', (e) => {
-    if ($('#app').hidden || e.target.closest('input, textarea')) return;
-    const text = e.clipboardData.getData('text');
+    if ($('#app').hidden || eventTarget(e).closest('input, textarea')) return;
+    const text = e.clipboardData?.getData('text') || '';
     if (/magnet:\?/.test(text)) { e.preventDefault(); openAdd({ magnets: text.trim() }); }
   });
 
@@ -774,7 +857,7 @@
       }
       setTimeout(poll, 500);
     } catch (err) {
-      toast(err.message, true);
+      toast(errorMessage(err), true);
     } finally {
       btn.disabled = false;
       btn.textContent = 'Add';
@@ -784,13 +867,13 @@
   // ---------- menu ----------
   const menu = $('#menu');
   $('#menuBtn').addEventListener('click', (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; });
-  document.addEventListener('click', (e) => { if (!menu.hidden && !e.target.closest('#menu')) menu.hidden = true; });
+  document.addEventListener('click', (e) => { if (!menu.hidden && !eventTarget(e).closest('#menu')) menu.hidden = true; });
   menu.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-menu]');
+    const b = eventTarget(e).closest<HTMLElement>('[data-menu]');
     if (!b) return;
     menu.hidden = true;
     if (b.dataset.menu === 'logout') {
-      const r = await api('/api/logout', {}).catch(() => ({}));
+      const r = await api('/api/logout', {}).catch((error: unknown) => { toast(errorMessage(error), true); return { ok: false, redirect: null }; });
       if (r.redirect) { location.href = r.redirect; return; }
       if (session.mode === 'password') showLogin(); else location.reload();
     }
@@ -801,7 +884,7 @@
         navigator.registerProtocolHandler('magnet', `${location.origin}${location.pathname}?magnet=%s`);
         toast('Magnet links will now open in Torrent Hub (confirm in your browser if asked)');
       } catch (err) {
-        toast(`Your browser refused: ${err.message}. This usually needs HTTPS.`, true);
+        toast(`Your browser refused: ${errorMessage(err)}. This usually needs HTTPS.`, true);
       }
     }
   });
@@ -809,7 +892,7 @@
 
   // ---------- keyboard ----------
   document.addEventListener('keydown', (e) => {
-    if ($('#app').hidden || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select')) return;
+    if ($('#app').hidden || document.querySelector('dialog[open]') || eventTarget(e).closest('input, textarea, select')) return;
     if (e.key === '/') { e.preventDefault(); $('#search').focus(); }
     else if (e.key === 'a' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openAdd(); }
     else if (e.key === 'Escape') { ui.selected.clear(); renderList(); }
@@ -820,13 +903,13 @@
   });
 
   // ---------- connections (admin) ----------
-  const URL_HINTS = {
+  const URL_HINTS: Record<ClientType, [string, string]> = {
     transmission: ['http://transmission-movies:9091', 'container name + internal port; /transmission/rpc is added'],
     qbittorrent: ['http://qbittorrent:8080', 'the Web UI address'],
     deluge: ['http://deluge:8112', 'the Web UI address; uses the web UI password'],
   };
-  let connections = [];
-  let editing = null; // connection being edited, or null for a new one
+  let connections: PublicConnection[] = [];
+  let editing: PublicConnection | null = null; // connection being edited, or null for a new one
 
   async function openConnections() {
     try {
@@ -837,7 +920,7 @@
         : 'Passwords are encrypted with HUB_SECRET_KEY.';
       renderConnList();
       if (!$('#connDialog').open) $('#connDialog').showModal();
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { toast(errorMessage(e), true); }
   }
 
   function renderConnList() {
@@ -858,7 +941,7 @@
           <button class="btn" data-a="edit">Edit</button>
         </div>`;
       row.addEventListener('click', async (e) => {
-        const a = e.target.closest('[data-a]');
+        const a = eventTarget(e).closest<HTMLElement>('[data-a]');
         if (!a) return;
         if (a.dataset.a === 'edit') return openEditor(c);
         const ids = connections.map((x) => x.id);
@@ -868,61 +951,68 @@
           connections = (await api('/api/connections/order', { ids })).connections;
           renderConnList();
           poll();
-        } catch (err) { toast(err.message, true); }
+        } catch (err) { toast(errorMessage(err), true); }
       });
       box.append(row);
     });
   }
 
   const form = $('#connForm');
-  const fval = (name) => form.elements[name].value.trim();
+  function field<K extends keyof ConnectionFields>(name: K): ConnectionFields[K] {
+    const control = form.elements.namedItem(name);
+    if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)) {
+      throw new Error(`Missing form control: ${name}`);
+    }
+    return control as ConnectionFields[K];
+  }
+  const fval = (name: keyof ConnectionFields) => field(name).value.trim();
 
   function applyTypeUi() {
-    const type = form.elements.type.value;
+    const type = field('type').value as ClientType;
     $$('[data-only]', form).forEach((el) => { el.hidden = el.dataset.only !== type; });
     $('#userField').hidden = type === 'deluge';
-    form.elements.url.placeholder = URL_HINTS[type][0];
+    field("url").placeholder = URL_HINTS[type][0];
     $('#urlHint').textContent = `(${URL_HINTS[type][1]})`;
   }
-  form.elements.type.addEventListener('change', applyTypeUi);
+  field("type").addEventListener('change', applyTypeUi);
 
-  function openEditor(conn) {
+  function openEditor(conn: PublicConnection | null) {
     editing = conn;
     form.reset();
     $('#connTestResult').innerHTML = '';
     $('#connEditTitle').textContent = conn ? `Edit ${conn.name}` : 'Add connection';
-    form.elements.type.disabled = !!conn;
+    field("type").disabled = !!conn;
     $('#connDelete').hidden = !conn;
     $('#connDelete').textContent = 'Delete';
     delete $('#connDelete').dataset.armed;
     $('#clearPwRow').hidden = !(conn && conn.hasPassword);
-    form.elements.password.placeholder = conn && conn.hasPassword ? 'Saved – leave empty to keep' : '';
+    field("password").placeholder = conn && conn.hasPassword ? 'Saved – leave empty to keep' : '';
     if (conn) {
-      for (const k of ['type', 'name', 'url', 'username', 'color', 'timeoutMs', 'rpcPath', 'fullSyncMs', 'daemonHost']) {
-        form.elements[k].value = conn[k] ?? '';
+      for (const k of ['type', 'name', 'url', 'username', 'color', 'timeoutMs', 'rpcPath', 'fullSyncMs', 'daemonHost'] as const) {
+        field(k).value = String(conn[k] ?? '');
       }
-      form.elements.paths.value = (conn.paths || []).join('\n');
+      field("paths").value = (conn.paths || []).join('\n');
     }
-    form.querySelector('details').open = !!(conn && (conn.color || conn.paths?.length || conn.rpcPath || conn.daemonHost || conn.timeoutMs || conn.fullSyncMs));
+    form.querySelector('details')!.open = !!(conn && (conn.color || conn.paths?.length || conn.rpcPath || conn.daemonHost || conn.timeoutMs || conn.fullSyncMs));
     applyTypeUi();
     $('#connEdit').showModal();
-    form.elements.name.focus();
+    field("name").focus();
   }
 
-  function formBody() {
-    const body = {
-      type: form.elements.type.value,
+  function formBody(): ConnectionInput {
+    const body: ConnectionInput = {
+      type: field("type").value,
       name: fval('name'),
       url: fval('url'),
-      username: form.elements.type.value === 'deluge' ? '' : fval('username'),
+      username: field("type").value === 'deluge' ? '' : fval('username'),
       color: fval('color'),
-      paths: form.elements.paths.value.split('\n').map((x) => x.trim()).filter(Boolean),
+      paths: field("paths").value.split('\n').map((x) => x.trim()).filter(Boolean),
       timeoutMs: fval('timeoutMs'),
     };
     if (body.type === 'transmission') { body.rpcPath = fval('rpcPath'); body.fullSyncMs = fval('fullSyncMs'); }
     if (body.type === 'deluge') body.daemonHost = fval('daemonHost');
-    const pw = form.elements.password.value;
-    if (form.elements.clearPassword.checked) body.password = null;
+    const pw = field("password").value;
+    if (field("clearPassword").checked) body.password = null;
     else if (pw || !editing) body.password = pw;
     return body;
   }
@@ -944,7 +1034,7 @@
       out.innerHTML = '';
       const d = document.createElement('div');
       d.className = 'bad';
-      d.textContent = `✕ ${e.message}`;
+      d.textContent = `✕ ${errorMessage(e)}`;
       out.append(d);
     }
   });
@@ -966,7 +1056,7 @@
       $('#connTestResult').innerHTML = '';
       const d = document.createElement('div');
       d.className = 'bad';
-      d.textContent = `✕ ${err.message}`;
+      d.textContent = `✕ ${errorMessage(err)}`;
       $('#connTestResult').append(d);
     } finally {
       btn.disabled = false;
@@ -974,6 +1064,7 @@
   });
 
   $('#connDelete').addEventListener('click', async () => {
+    if (!editing) return;
     const btn = $('#connDelete');
     if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = 'Really delete?'; return; } // two-step confirm
     try {
@@ -983,7 +1074,7 @@
       $('#connEdit').close();
       await openConnections();
       setTimeout(poll, 100);
-    } catch (err) { toast(err.message, true); }
+    } catch (err) { toast(errorMessage(err), true); }
   });
 
   $('#connCancel').addEventListener('click', () => $('#connEdit').close());

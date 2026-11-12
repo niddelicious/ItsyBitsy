@@ -1,4 +1,3 @@
-'use strict';
 /**
  * Authentication modes (AUTH_MODE):
  *   oidc     – sign in with an OpenID Connect provider such as Authentik (authorization code + PKCE)
@@ -7,14 +6,69 @@
  *   none     – no login (only behind something else that protects it)
  * ADMIN_GROUP (oidc/proxy): members may manage connections; everyone else can only use torrents.
  */
-const crypto = require('crypto');
-const net = require('net');
-const { readSecretEnv } = require('./store');
+import crypto from 'node:crypto';
+import net from 'node:net';
+import type { IncomingHttpHeaders } from 'node:http';
+import { readSecretEnv } from './store';
+import type { SessionInfo, User } from './types';
 
-const b64u = (b) => Buffer.from(b).toString('base64url');
+const b64u = (b: string | Uint8Array) => Buffer.from(b).toString('base64url');
 
-class Auth {
-  constructor({ env = process.env, signingKey, log = console }) {
+export interface AuthRequest {
+  headers: IncomingHttpHeaders;
+  socket: { remoteAddress?: string };
+}
+interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  publicUrl: string;
+  scopes: string;
+  userClaim: string;
+  groupsClaim: string;
+  redirectUri: string;
+}
+interface Discovery {
+  issuer: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  jwks_uri: string;
+  end_session_endpoint?: string;
+}
+interface IdClaims {
+  iss: string;
+  aud: string | string[];
+  exp: number;
+  nonce: string;
+  sub: string;
+  preferred_username?: string;
+  email?: string;
+  [claim: string]: unknown;
+}
+interface SessionToken { u: string; a: boolean; exp: number }
+interface OidcState { state: string; nonce: string; verifier: string; ret: string; exp: number }
+
+export class Auth {
+  env: NodeJS.ProcessEnv;
+  log: Console;
+  key: Buffer;
+  password: string;
+  mode: string;
+  adminGroup: string;
+  secureCookie: boolean;
+  sessionMs: number;
+  failures: Map<string, { count: number; until: number; windowStart: number }>;
+  oidc: OidcConfig;
+  trusted?: net.BlockList;
+  userHeader = 'x-authentik-username';
+  groupsHeader = 'x-authentik-groups';
+  proxyLogout = '/outpost.goauthentik.io/sign_out';
+  disc?: { at: number; doc: Discovery };
+  jwks?: { at: number; keys: (crypto.JsonWebKey & { kid?: string })[] };
+
+  constructor({ env = process.env, signingKey, log = console }: {
+    env?: NodeJS.ProcessEnv; signingKey: Buffer; log?: Console;
+  }) {
     this.env = env;
     this.log = log;
     this.key = signingKey;
@@ -27,8 +81,7 @@ class Auth {
 
     if (!['oidc', 'proxy', 'password', 'none'].includes(this.mode)) throw new Error(`AUTH_MODE must be oidc, proxy, password or none (got "${this.mode}")`);
     if (this.mode === 'password' && !this.password) throw new Error('AUTH_MODE=password needs APP_PASSWORD');
-    if (this.mode === 'oidc') {
-      this.oidc = {
+    this.oidc = {
         issuer: (env.OIDC_ISSUER || '').trim(),
         clientId: env.OIDC_CLIENT_ID || '',
         clientSecret: readSecretEnv('OIDC_CLIENT_SECRET', env),
@@ -36,11 +89,12 @@ class Auth {
         scopes: env.OIDC_SCOPES || 'openid profile email',
         userClaim: env.OIDC_USER_CLAIM || 'preferred_username',
         groupsClaim: env.OIDC_GROUPS_CLAIM || 'groups',
+        redirectUri: `${(env.PUBLIC_URL || '').replace(/\/+$/, '')}/auth/callback`,
       };
+    if (this.mode === 'oidc') {
       for (const [k, v] of [['OIDC_ISSUER', this.oidc.issuer], ['OIDC_CLIENT_ID', this.oidc.clientId], ['PUBLIC_URL', this.oidc.publicUrl]]) {
         if (!v) throw new Error(`AUTH_MODE=oidc needs ${k}`);
       }
-      this.oidc.redirectUri = `${this.oidc.publicUrl}/auth/callback`;
     }
     // TRUSTED_PROXIES: required for proxy mode; in other modes it lets login rate-limiting see the real client IP.
     const list = (env.TRUSTED_PROXIES || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -61,44 +115,44 @@ class Auth {
   }
 
   // ---------- signed values (session + OIDC state cookies) ----------
-  sign(obj) {
+  sign(obj: object) {
     const body = b64u(JSON.stringify(obj));
     return `${body}.${crypto.createHmac('sha256', this.key).update(body).digest('base64url')}`;
   }
 
-  unsign(token) {
+  unsign<T extends { exp: number }>(token: string | null): T | null {
     if (!token || typeof token !== 'string') return null;
     const [body, sig] = token.split('.');
     if (!body || !sig) return null;
     const expected = crypto.createHmac('sha256', this.key).update(body).digest('base64url');
     if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     try {
-      const obj = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+      const obj = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T;
       return obj.exp && obj.exp < Date.now() ? null : obj;
     } catch { return null; }
   }
 
-  cookie(name, value, maxAgeSec, pathAttr = '/') {
+  cookie(name: string, value: string, maxAgeSec: number, pathAttr = '/') {
     return `${name}=${value}; Path=${pathAttr}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${this.secureCookie ? '; Secure' : ''}`;
   }
 
-  sessionCookie(user) {
+  sessionCookie(user: User) {
     const token = this.sign({ u: user.name, a: !!user.admin, exp: Date.now() + this.sessionMs });
     return this.cookie('th_session', token, Math.floor(this.sessionMs / 1000));
   }
 
   clearSessionCookie() { return this.cookie('th_session', '', 0); }
 
-  static getCookie(req, name) {
+  static getCookie(req: AuthRequest, name: string) {
     const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(req.headers.cookie || '');
     return m ? m[1] : null;
   }
 
-  isAdmin(groups) { return !this.adminGroup || groups.includes(this.adminGroup); }
+  isAdmin(groups: string[]) { return !this.adminGroup || groups.includes(this.adminGroup); }
 
   // ---------- who is this request? ----------
   /** Returns { name, admin } or null. */
-  user(req) {
+  user(req: AuthRequest): User | null {
     if (this.mode === 'none') return { name: 'anonymous', admin: true };
     if (this.mode === 'proxy') {
       if (!this.isTrusted(peerIp(req))) return null;
@@ -107,11 +161,11 @@ class Auth {
       const groups = String(req.headers[this.groupsHeader] || '').split(/[|,]/).map((g) => g.trim()).filter(Boolean);
       return { name: String(name), admin: this.isAdmin(groups) };
     }
-    const s = this.unsign(Auth.getCookie(req, 'th_session'));
+    const s = this.unsign<SessionToken>(Auth.getCookie(req, 'th_session'));
     return s ? { name: s.u, admin: !!s.a } : null;
   }
 
-  sessionInfo(req) {
+  sessionInfo(req: AuthRequest): SessionInfo {
     const user = this.user(req);
     return {
       mode: this.mode,
@@ -124,7 +178,7 @@ class Auth {
   }
 
   // ---------- password mode ----------
-  async passwordLogin(req, password) {
+  async passwordLogin(req: AuthRequest, password: unknown) {
     const ip = this.clientIp(req);
     const f = this.failures.get(ip);
     if (f && f.until > Date.now()) {
@@ -146,34 +200,35 @@ class Auth {
   }
 
   // ---------- OIDC ----------
-  async discovery() {
+  async discovery(): Promise<Discovery> {
     if (this.disc && Date.now() - this.disc.at < 3600e3) return this.disc.doc;
     const base = this.oidc.issuer.endsWith('/') ? this.oidc.issuer : `${this.oidc.issuer}/`;
     const res = await fetch(`${base}.well-known/openid-configuration`);
     if (!res.ok) throw new Error(`OIDC discovery failed: HTTP ${res.status}`);
-    const doc = await res.json();
+    const doc = await res.json() as Discovery;
     this.disc = { at: Date.now(), doc };
     return doc;
   }
 
-  async jwk(kid, refresh) {
+  async jwk(kid?: string, refresh = false): Promise<crypto.KeyObject> {
     const doc = await this.discovery();
     if (refresh || !this.jwks || Date.now() - this.jwks.at > 3600e3) {
       const res = await fetch(doc.jwks_uri);
       if (!res.ok) throw new Error(`fetching JWKS failed: HTTP ${res.status}`);
-      this.jwks = { at: Date.now(), keys: (await res.json()).keys || [] };
+      const body = await res.json() as { keys?: (crypto.JsonWebKey & { kid?: string })[] };
+      this.jwks = { at: Date.now(), keys: body.keys || [] };
     }
-    const key = this.jwks.keys.find((k) => !kid || k.kid === kid);
+    const key = this.jwks!.keys.find((k) => !kid || k.kid === kid);
     if (!key && !refresh) return this.jwk(kid, true);
     if (!key) throw new Error('signing key not found in JWKS');
     return crypto.createPublicKey({ key, format: 'jwk' });
   }
 
-  async verifyIdToken(idToken, nonce) {
+  async verifyIdToken(idToken: string, nonce: string) {
     const [h, p, s] = String(idToken).split('.');
     if (!h || !p || !s) throw new Error('malformed id_token');
-    const header = JSON.parse(Buffer.from(h, 'base64url').toString());
-    const claims = JSON.parse(Buffer.from(p, 'base64url').toString());
+    const header = JSON.parse(Buffer.from(h, 'base64url').toString()) as { alg: string; kid?: string };
+    const claims = JSON.parse(Buffer.from(p, 'base64url').toString()) as IdClaims;
     const data = Buffer.from(`${h}.${p}`);
     const sig = Buffer.from(s, 'base64url');
     const alg = header.alg;
@@ -186,7 +241,7 @@ class Auth {
     } else if (/^(RS|PS|ES)(256|384|512)$/.test(alg)) {
       const key = await this.jwk(header.kid);
       const hash = `sha${alg.slice(2)}`;
-      const opts = { key };
+      const opts: crypto.VerifyKeyObjectInput = { key };
       if (alg.startsWith('ES')) opts.dsaEncoding = 'ieee-p1363';
       if (alg.startsWith('PS')) { opts.padding = crypto.constants.RSA_PKCS1_PSS_PADDING; opts.saltLength = crypto.constants.RSA_PSS_SALTLEN_DIGEST; }
       ok = crypto.verify(hash, data, opts, sig);
@@ -205,7 +260,7 @@ class Auth {
   }
 
   /** Returns [redirectUrl, setCookie] to start the login. */
-  async oidcStart(returnTo) {
+  async oidcStart(returnTo?: string | null): Promise<[string, string]> {
     const doc = await this.discovery();
     const state = b64u(crypto.randomBytes(16));
     const nonce = b64u(crypto.randomBytes(16));
@@ -222,8 +277,8 @@ class Auth {
   }
 
   /** Handles /auth/callback. Returns { user, returnTo }. */
-  async oidcCallback(req, url) {
-    const st = this.unsign(Auth.getCookie(req, 'th_oidc'));
+  async oidcCallback(req: AuthRequest, url: URL) {
+    const st = this.unsign<OidcState>(Auth.getCookie(req, 'th_oidc'));
     if (url.searchParams.get('error')) throw new Error(`login failed: ${url.searchParams.get('error_description') || url.searchParams.get('error')}`);
     if (!st || st.state !== url.searchParams.get('state')) throw new Error('login state mismatch or expired – please try again');
     const doc = await this.discovery();
@@ -233,25 +288,26 @@ class Auth {
     });
     if (this.oidc.clientSecret) body.set('client_secret', this.oidc.clientSecret);
     const res = await fetch(doc.token_endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body });
-    const tok = await res.json().catch(() => ({}));
+    const tok = await res.json().catch(() => ({})) as { id_token?: string; error_description?: string; error?: string };
     if (!res.ok || !tok.id_token) throw new Error(`token exchange failed: ${tok.error_description || tok.error || `HTTP ${res.status}`}`);
     const claims = await this.verifyIdToken(tok.id_token, st.nonce);
-    const groups = [].concat(claims[this.oidc.groupsClaim] || []).map(String);
+    const groupClaim = claims[this.oidc.groupsClaim];
+    const groups = (Array.isArray(groupClaim) ? groupClaim : groupClaim ? [groupClaim] : []).map(String);
     const name = claims[this.oidc.userClaim] || claims.preferred_username || claims.email || claims.sub;
     return { user: { name: String(name), admin: this.isAdmin(groups) }, returnTo: st.ret };
   }
 
-  isTrusted(ip) {
+  isTrusted(ip: string) {
     if (!this.trusted || !ip) return false;
     return this.trusted.check(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4');
   }
 
   /** Real client IP: the peer, or the last untrusted X-Forwarded-For hop when the peer is a trusted proxy. */
-  clientIp(req) {
+  clientIp(req: AuthRequest) {
     let ip = peerIp(req);
     if (!this.isTrusted(ip)) return ip;
     const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
-    while (hops.length && this.isTrusted(ip)) ip = hops.pop().replace(/^::ffff:/, '');
+    while (hops.length && this.isTrusted(ip)) ip = hops.pop()!.replace(/^::ffff:/, '');
     return ip;
   }
 
@@ -264,9 +320,7 @@ class Auth {
   }
 }
 
-function peerIp(req) {
+function peerIp(req: AuthRequest) {
   const ip = req.socket.remoteAddress || '';
   return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 }
-
-module.exports = { Auth };

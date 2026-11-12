@@ -1,33 +1,63 @@
-'use strict';
 // Minimal fake Transmission / qBittorrent / Deluge servers that mimic the parts of each API the hub uses.
-const http = require('http');
+import http from 'http';
+import assert from 'node:assert/strict';
+import type { DelugeAddOptions, DelugeResponses, QbittorrentSync, TransmissionAddArgs, TransmissionResponses, TransmissionTorrent } from '../src/clients/types';
 
-function body(req) {
-  return new Promise((r) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => r(Buffer.concat(c))); });
+export interface MockServer { server: http.Server; url: string }
+export type TransmissionCall = {
+  [M in keyof TransmissionResponses]: {
+    method: M;
+    args: M extends 'torrent-add' ? TransmissionAddArgs :
+      M extends 'torrent-get' ? { fields: (keyof TransmissionTorrent)[]; format?: string; ids?: string } :
+      M extends 'free-space' ? { path: string } :
+      M extends 'session-get' ? { fields?: string[] } :
+      M extends 'session-stats' ? Record<string, never> :
+      { ids: string[]; 'delete-local-data'?: boolean };
+  }
+}[keyof TransmissionResponses];
+export interface QbittorrentCall { path: string; query: string; body: string; type: string | undefined }
+export type DelugeCall = {
+  [M in keyof DelugeResponses]: {
+    method: M;
+    params: M extends 'core.add_torrent_magnet' | 'core.add_torrent_url' ? [string, DelugeAddOptions] :
+      M extends 'core.add_torrent_file' ? [string, string, DelugeAddOptions] :
+      M extends 'label.add' ? [string] :
+      M extends 'label.set_torrent' ? [string, string] : unknown[];
+  }
+}[keyof DelugeResponses];
+
+function body(req: http.IncomingMessage): Promise<Buffer> {
+  return new Promise((r) => { const c: Buffer[] = []; req.on('data', (d: Buffer) => c.push(d)); req.on('end', () => r(Buffer.concat(c))); });
 }
-function listen(handler) {
+function listen(handler: http.RequestListener): Promise<MockServer> {
   return new Promise((resolve) => {
     const s = http.createServer(handler);
-    s.listen(0, '127.0.0.1', () => resolve({ server: s, url: `http://127.0.0.1:${s.address().port}` }));
+    s.listen(0, '127.0.0.1', () => {
+      const address = s.address();
+      assert.ok(address && typeof address !== 'string');
+      resolve({ server: s, url: `http://127.0.0.1:${address.port}` });
+    });
   });
 }
 
-function transmission({ user = 'u', pass = 'p', legacy = false } = {}) {
+export function transmission({ user = 'u', pass = 'p', legacy = false } = {}) {
   const SID = 'sid-' + Math.random().toString(36).slice(2);
-  const torrents = [
+  const torrents: TransmissionTorrent[] = [
     { id: 1, hashString: 'a'.repeat(40), name: 'Ubuntu ISO', status: 4, percentDone: 0.5, sizeWhenDone: 1000, totalSize: 1000, downloadedEver: 500, uploadedEver: 10, rateDownload: 100, rateUpload: 5, eta: 5, uploadRatio: 0.02, peersSendingToUs: 3, peersGettingFromUs: 1, downloadDir: '/dl', addedDate: 1700000000, error: 0, errorString: '', labels: ['linux'], metadataPercentComplete: 1 },
     { id: 2, hashString: 'b'.repeat(40), name: 'Debian ISO', status: 0, percentDone: 1, sizeWhenDone: 2000, totalSize: 2000, downloadedEver: 2000, uploadedEver: 4000, rateDownload: 0, rateUpload: 0, eta: -1, uploadRatio: 2, peersSendingToUs: 0, peersGettingFromUs: 0, downloadDir: '/dl', addedDate: 1700000100, error: 0, errorString: '', labels: [], metadataPercentComplete: 1 },
   ];
-  const calls = [];
-  const removed = [];
+  const calls: TransmissionCall[] = [];
+  const removed: number[] = [];
   return listen(async (req, res) => {
     if (req.url !== '/transmission/rpc' || req.method !== 'POST') { res.writeHead(404); return res.end(); }
     const auth = 'Basic ' + Buffer.from(`${user}:${pass}`).toString('base64');
     if (req.headers.authorization !== auth) { res.writeHead(401); return res.end(); }
     if (req.headers['x-transmission-session-id'] !== SID) { res.writeHead(409, { 'X-Transmission-Session-Id': SID }); return res.end('<h1>409</h1>'); }
-    const { method, arguments: args } = JSON.parse(await body(req));
-    calls.push({ method, args });
-    let out = {};
+    const raw = JSON.parse((await body(req)).toString()) as { method: TransmissionCall['method']; arguments: TransmissionCall['args'] };
+    const call = { method: raw.method, args: raw.arguments } as TransmissionCall;
+    const { method, args } = call;
+    calls.push(call);
+    let out: Record<string, unknown> = {};
     if (method === 'session-get') out = { version: '4.0.6 (abc)', 'rpc-version': 17, 'download-dir': '/downloads' };
     else if (method === 'free-space') out = { path: args.path, 'size-bytes': 1e12 };
     else if (method === 'session-stats') out = { downloadSpeed: 100, uploadSpeed: 5 };
@@ -55,18 +85,18 @@ function transmission({ user = 'u', pass = 'p', legacy = false } = {}) {
   }).then((m) => ({ ...m, calls }));
 }
 
-function qbittorrent({ user = 'admin', pass = 'pw', version = 'v5.0.2' } = {}) {
-  const calls = [];
+export function qbittorrent({ user = 'admin', pass = 'pw', version = 'v5.0.2' } = {}) {
+  const calls: QbittorrentCall[] = [];
   const cookieName = 'QBT_SID_8080';
-  const qremoved = [];
+  const qremoved: string[] = [];
   const qcats = [{ name: 'movies', savePath: '/qdl/movies' }];
   const qtorrents = [
     { hash: 'c'.repeat(40), name: 'Arch ISO', state: 'stalledUP', progress: 1, size: 900, total_size: 900, downloaded: 900, uploaded: 1800, dlspeed: 0, upspeed: 300, eta: 8640000, ratio: 2, num_seeds: 0, num_leechs: 4, save_path: '/q', added_on: 1700000200, category: 'linux', tags: '' },
     { hash: 'd'.repeat(40), name: 'Fedora ISO', state: 'downloading', progress: 0.25, size: 4000, total_size: 4000, downloaded: 1000, uploaded: 0, dlspeed: 2000, upspeed: 0, eta: 120, ratio: 0, num_seeds: 9, num_leechs: 2, save_path: '/q', added_on: 1700000300, category: '', tags: '' },
   ];
-  let sid = null;
+  let sid: string | null = null;
   return listen(async (req, res) => {
-    const url = new URL(req.url, 'http://x');
+    const url = new URL(req.url || '/', 'http://x');
     const raw = await body(req);
     const p = url.pathname.replace('/api/v2/', '');
     calls.push({ path: p, query: url.search, body: raw.toString('latin1'), type: req.headers['content-type'] });
@@ -80,21 +110,21 @@ function qbittorrent({ user = 'admin', pass = 'pw', version = 'v5.0.2' } = {}) {
       res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('Fails.');
     }
     if (!sid || !(req.headers.cookie || '').includes(`${cookieName}=${sid}`)) { res.writeHead(403); return res.end('Forbidden'); }
-    const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
-    const text = (t) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(t); };
+    const json = (o: unknown) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    const text = (t: string) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(t); };
     if (p === 'app/version') return text(version);
     if (p === 'app/defaultSavePath') return text('/qdl');
     if (p === 'torrents/categories') return json(Object.fromEntries(qcats.map((c) => [c.name, c])));
     if (p === 'torrents/tags') return json(['keep', '4k']);
     if (p === 'torrents/createCategory') {
-      const name = new URLSearchParams(raw.toString()).get('category');
+      const name = new URLSearchParams(raw.toString()).get('category') || '';
       if (qcats.some((c) => c.name === name)) { res.writeHead(409); return res.end('exists'); }
       qcats.push({ name, savePath: '' });
       return text('');
     }
     if (p === 'sync/maindata') {
       const rid = Number(url.searchParams.get('rid') || 0);
-      const out = { rid: rid + 1, server_state: { dl_info_speed: 2000, up_info_speed: 300 } };
+      const out: QbittorrentSync = { rid: rid + 1, server_state: { dl_info_speed: 2000, up_info_speed: 300 } };
       if (rid === 0) {
         out.full_update = true;
         out.torrents = Object.fromEntries(qtorrents.map(({ hash, ...t }) => [hash, t]));
@@ -107,7 +137,7 @@ function qbittorrent({ user = 'admin', pass = 'pw', version = 'v5.0.2' } = {}) {
       return json(out);
     }
     if (p === 'torrents/delete') {
-      const hs = new URLSearchParams(raw.toString()).get('hashes').split('|');
+      const hs = (new URLSearchParams(raw.toString()).get('hashes') || '').split('|');
       for (const h of hs) { const i = qtorrents.findIndex((t) => t.hash === h); if (i >= 0) { qtorrents.splice(i, 1); qremoved.push(h); } }
       return text('');
     }
@@ -120,15 +150,16 @@ function qbittorrent({ user = 'admin', pass = 'pw', version = 'v5.0.2' } = {}) {
   }).then((m) => ({ ...m, calls }));
 }
 
-function deluge({ pass = 'deluge', v1 = false } = {}) {
-  const calls = [];
-  let session = null;
+export function deluge({ pass = 'deluge', v1 = false } = {}) {
+  const calls: DelugeCall[] = [];
+  let session: string | null = null;
   let connected = false;
   const labels = ['tv'];
   return listen(async (req, res) => {
-    const { method, params, id } = JSON.parse(await body(req));
-    calls.push({ method, params });
-    const send = (result, error = null, headers = {}) => { res.writeHead(200, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify({ id, result, error })); };
+    const raw = JSON.parse((await body(req)).toString()) as DelugeCall & { id: number };
+    const { method, params, id } = raw;
+    calls.push(raw);
+    const send = (result: unknown, error: { message: string; code: number } | null = null, headers: http.OutgoingHttpHeaders = {}) => { res.writeHead(200, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify({ id, result, error })); };
     if (method === 'auth.login') {
       if (params[0] !== pass) return send(false);
       session = Math.random().toString(36).slice(2);
@@ -158,5 +189,3 @@ function deluge({ pass = 'deluge', v1 = false } = {}) {
     send(null, { message: 'Unknown method', code: 2 });
   }).then((m) => ({ ...m, calls }));
 }
-
-module.exports = { transmission, qbittorrent, deluge };

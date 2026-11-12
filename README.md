@@ -2,7 +2,7 @@
 
 A single web UI for many **Transmission**, **qBittorrent** and **Deluge** instances. It shows all your torrents in one list, lets you run bulk actions across clients, and can add magnets or `.torrent` files to one or several instances at once. It works on desktop and phone, and you can add it to your home screen.
 
-- No dependencies: plain Node.js (≥ 20) and vanilla JS, so the image is about 50 MB.
+- No runtime dependencies: Node.js (≥ 20) and vanilla browser code, written in strict TypeScript and compiled to JavaScript.
 - The browser only talks to the hub. The hub talks to each client's API, so client passwords never reach the browser and CORS is not an issue.
 - Each instance is fetched in parallel with its own timeout, so an offline client never blocks the others. Results are cached briefly (`cacheMs`), so several open tabs or devices don't multiply the load.
 - Transmission: handles the `X-Transmission-Session-Id` 409 handshake and uses the compact `table` response format. Works with 2.x–4.1 (uses the legacy RPC, which 4.1 still supports).
@@ -136,6 +136,15 @@ ADMIN_GROUP=torrent-admins
 ## Development
 
 ```sh
-DATA_DIR=./data AUTH_MODE=none node src/server.js
+npm ci
+npm run typecheck
+DATA_DIR=./data AUTH_MODE=none npm start
 npm test        # integration tests (fake Transmission/qBittorrent/Deluge) + auth tests (fake Authentik)
 ```
+
+`npm run build` compiles the server and tests to `dist/src` and `dist/test`, and the
+browser entry point to `dist/public/app.js`. `npm start` and `npm test` build first.
+After building, run `node dist/src/server.js` to start without rebuilding.
+Static assets remain in `public`; the server serves the compiled browser script at
+the existing `/app.js` URL. Docker builds TypeScript in a separate build stage and
+ships only compiled JavaScript and static assets, without development dependencies.

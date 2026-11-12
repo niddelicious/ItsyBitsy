@@ -2,10 +2,16 @@
   "name": "torrent-hub",
   "version": "1.0.0",
   "description": "One web UI for many Transmission, qBittorrent and Deluge instances",
-  "main": "src/server.js",
+  "main": "dist/src/server.js",
   "scripts": {
-    "start": "node src/server.js",
-    "test": "node --test test/*.test.js"
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.browser.json --noEmit",
+    "start": "npm run build && node dist/src/server.js",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3"
   },
   "engines": { "node": ">=20" },
   "license": "MIT"

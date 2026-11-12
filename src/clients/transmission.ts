@@ -1,5 +1,6 @@
-'use strict';
-const { request, basicAuth } = require('./http');
+import { request, basicAuth } from './http';
+import type { Action, ActionOptions, AddItem, AddOptions, ClientMeta, ClientState, RuntimeConnection, Torrent, TorrentClient, TorrentState } from '../types';
+import type { TransmissionAddArgs, TransmissionResponses, TransmissionTorrent } from './types';
 
 const FIELDS = [
   'id', 'hashString', 'name', 'status', 'percentDone', 'sizeWhenDone', 'totalSize',
@@ -10,10 +11,20 @@ const FIELDS = [
 ];
 
 // Transmission status codes: 0 stopped, 1 check-wait, 2 check, 3 dl-wait, 4 dl, 5 seed-wait, 6 seed
-const STATUS = ['paused', 'checking', 'checking', 'queued', 'downloading', 'queued', 'seeding'];
+const STATUS: TorrentState[] = ['paused', 'checking', 'checking', 'queued', 'downloading', 'queued', 'seeding'];
 
-class TransmissionClient {
-  constructor(cfg) {
+export default class TransmissionClient implements TorrentClient {
+  cfg: RuntimeConnection;
+  url: string;
+  auth: string | undefined;
+  sessionId: string | null;
+  version: string | null;
+  store: Map<number, TransmissionTorrent>;
+  lastFull: number;
+  fullSyncMs: number;
+  rpcVersion?: number;
+
+  constructor(cfg: RuntimeConnection) {
     this.cfg = cfg;
     let url = cfg.url.replace(/\/+$/, '');
     if (!/\/rpc$/.test(url)) url += cfg.rpcPath || '/transmission/rpc';
@@ -29,8 +40,8 @@ class TransmissionClient {
   /** Force the next fetch to be a full one (after actions, errors, etc). */
   resync() { this.lastFull = 0; }
 
-  async rpc(method, args = {}, retried = false) {
-    const headers = { 'Content-Type': 'application/json' };
+  async rpc<M extends keyof TransmissionResponses>(method: M, args: object = {}, retried = false): Promise<TransmissionResponses[M]> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.auth) headers.Authorization = this.auth;
     if (this.sessionId) headers['X-Transmission-Session-Id'] = this.sessionId;
 
@@ -47,9 +58,9 @@ class TransmissionClient {
     if (res.status === 403) throw new Error('forbidden (check rpc-whitelist / rpc-host-whitelist)');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
-    const body = await res.json();
+    const body = await res.json() as { result: string; arguments?: TransmissionResponses[M] };
     if (body.result !== 'success') throw new Error(body.result || 'unknown RPC error');
-    return body.arguments || {};
+    return body.arguments || {} as TransmissionResponses[M];
   }
 
   async fetchState() {
@@ -61,7 +72,7 @@ class TransmissionClient {
     }
   }
 
-  async fetchInner() {
+  async fetchInner(): Promise<ClientState> {
     if (!this.version) {
       const s = await this.rpc('session-get', { fields: ['version', 'rpc-version'] });
       this.version = s.version || `rpc ${s['rpc-version']}`;
@@ -70,16 +81,22 @@ class TransmissionClient {
     // Changes-only: between full syncs, ask only for torrents active/changed in the last ~60 s,
     // plus the ids of torrents removed since. A periodic full sync guards against drift.
     const full = Date.now() - this.lastFull > this.fullSyncMs;
-    const args = { fields: FIELDS, format: 'table' };
+    const args: { fields: string[]; format: string; ids?: string } = { fields: FIELDS, format: 'table' };
     if (!full) args.ids = 'recently-active';
     const [tor, stats] = await Promise.all([this.rpc('torrent-get', args), this.rpc('session-stats')]);
 
-    let rows = tor.torrents || [];
+    const rawRows = tor.torrents || [];
+    let rows: TransmissionTorrent[];
     // "table" format: first row = keys, rest = values. Older daemons return objects.
-    if (rows.length && Array.isArray(rows[0])) {
-      const keys = rows[0];
-      rows = rows.slice(1).map((r) => Object.fromEntries(keys.map((k, i) => [k, r[i]])));
-    }
+    if (rawRows.length && Array.isArray(rawRows[0])) {
+      const table = rawRows as unknown[][];
+      const keys = table[0] as (keyof TransmissionTorrent)[];
+      rows = table.slice(1).map((r) => {
+        const row = Object.fromEntries(keys.map((k, i) => [k, r[i]]));
+        if (!isTorrent(row)) throw new Error('invalid Transmission torrent response');
+        return row;
+      });
+    } else rows = rawRows as TransmissionTorrent[];
     if (full) {
       this.store = new Map();
       this.lastFull = Date.now();
@@ -96,7 +113,7 @@ class TransmissionClient {
     };
   }
 
-  async action(action, hashes, opts = {}) {
+  async action(action: Action, hashes: string[], opts: ActionOptions = {}) {
     const ids = hashes;
     switch (action) {
       case 'start': return this.rpc('torrent-start', { ids });
@@ -116,15 +133,15 @@ class TransmissionClient {
     }
   }
 
-  get supportsLabels() { return this.rpcVersion >= 17; }          // Transmission 4.0+
+  get supportsLabels() { return (this.rpcVersion ?? 0) >= 17; }          // Transmission 4.0+
   get supportsSequential() { return versionAtLeast(this.version, 4, 1); }
 
   /** Defaults and choices for the add dialog. */
-  async meta() {
+  async meta(): Promise<ClientMeta> {
     const s = await this.rpc('session-get', { fields: ['download-dir', 'version', 'rpc-version'] });
     this.version = s.version || this.version;
     this.rpcVersion = s['rpc-version'] || 0;
-    let freeSpace = null;
+    let freeSpace: number | null = null;
     try { freeSpace = (await this.rpc('free-space', { path: s['download-dir'] }))['size-bytes']; } catch { /* old daemon */ }
     const labels = [...new Set([...this.store.values()].flatMap((t) => t.labels || []))].sort();
     return {
@@ -143,7 +160,7 @@ class TransmissionClient {
   }
 
   /** Options this client can't honour, reported back to the user once per target. */
-  async unsupported(opts) {
+  async unsupported(opts: AddOptions) {
     await this.ensureVersion();
     const out = [];
     if ((opts.category || (opts.tags && opts.tags.length)) && !this.supportsLabels) out.push('labels need Transmission 4.0+');
@@ -156,13 +173,13 @@ class TransmissionClient {
   async prepareAdd() { await this.ensureVersion(); }
 
   /** item: { magnet } or { file: { name, data(base64) } } */
-  async add(item, opts = {}) {
-    const args = { paused: !!opts.paused };
+  async add(item: AddItem, opts: AddOptions = {}) {
+    const args: TransmissionAddArgs = { paused: !!opts.paused };
     if (opts.savePath) args['download-dir'] = opts.savePath;
-    const labels = [...new Set([opts.category, ...(opts.tags || [])].filter(Boolean))];
+    const labels = [...new Set([opts.category, ...(opts.tags || [])].filter((s): s is string => !!s))];
     if (labels.length && this.supportsLabels) args.labels = labels;
     if (opts.sequential && this.supportsSequential) args.sequential_download = true;
-    if (item.magnet) args.filename = item.magnet;
+    if (item.magnet !== undefined) args.filename = item.magnet;
     else args.metainfo = item.file.data;
     const r = await this.rpc('torrent-add', args);
     if (r['torrent-duplicate']) return { ok: true, duplicate: true, name: r['torrent-duplicate'].name };
@@ -170,11 +187,11 @@ class TransmissionClient {
   }
 }
 
-function normalize(t) {
+function normalize(t: TransmissionTorrent): Torrent {
   return {
     hash: t.hashString,
     name: t.name,
-    state: t.error ? 'error' : (t.metadataPercentComplete < 1 && t.status === 4 ? 'metadata' : STATUS[t.status] || 'unknown'),
+    state: t.error ? 'error' : ((t.metadataPercentComplete ?? 1) < 1 && t.status === 4 ? 'metadata' : STATUS[t.status] || 'unknown'),
     progress: t.percentDone,
     size: t.sizeWhenDone || t.totalSize,
     downloaded: t.downloadedEver,
@@ -192,10 +209,21 @@ function normalize(t) {
   };
 }
 
-function versionAtLeast(v, major, minor) {
+function versionAtLeast(v: string | null, major: number, minor: number) {
   const m = /^(\d+)\.(\d+)/.exec(v || '');
   if (!m) return false;
   return +m[1] > major || (+m[1] === major && +m[2] >= minor);
 }
 
-module.exports = TransmissionClient;
+function isTorrent(value: unknown): value is TransmissionTorrent {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  const strings = ['hashString', 'name', 'downloadDir', 'errorString'];
+  const numbers = ['id', 'status', 'percentDone', 'sizeWhenDone', 'totalSize',
+    'downloadedEver', 'uploadedEver', 'rateDownload', 'rateUpload', 'eta',
+    'uploadRatio', 'peersSendingToUs', 'peersGettingFromUs', 'addedDate', 'error'];
+  return strings.every((k) => typeof row[k] === 'string') &&
+    numbers.every((k) => typeof row[k] === 'number') &&
+    (row.metadataPercentComplete === undefined || typeof row.metadataPercentComplete === 'number') &&
+    (row.labels === undefined || (Array.isArray(row.labels) && row.labels.every((label: unknown) => typeof label === 'string')));
+}

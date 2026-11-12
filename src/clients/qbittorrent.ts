@@ -1,7 +1,9 @@
-'use strict';
-const { request, cookiesFrom } = require('./http');
+import { request, cookiesFrom } from './http';
+import { errorDetails } from '../errors';
+import type { Action, ActionOptions, AddItem, AddOptions, ClientMeta, ClientState, OperationResult, RuntimeConnection, Torrent, TorrentClient, TorrentState } from '../types';
+import type { QbittorrentCategory, QbittorrentServer, QbittorrentSync, QbittorrentTorrent } from './types';
 
-const STATE_MAP = {
+const STATE_MAP: Record<string, TorrentState> = {
   error: 'error', missingFiles: 'error', unknown: 'unknown',
   uploading: 'seeding', forcedUP: 'seeding', stalledUP: 'seeding',
   queuedUP: 'queued', queuedDL: 'queued',
@@ -12,8 +14,18 @@ const STATE_MAP = {
   metaDL: 'metadata', forcedMetaDL: 'metadata', allocating: 'downloading', moving: 'moving',
 };
 
-class QbittorrentClient {
-  constructor(cfg) {
+export default class QbittorrentClient implements TorrentClient {
+  cfg: RuntimeConnection;
+  base: string;
+  cookie: string | null;
+  version: string | null;
+  legacyPause: boolean | null;
+  rid: number;
+  store: Map<string, QbittorrentTorrent>;
+  server: QbittorrentServer;
+  triedLogin?: boolean;
+
+  constructor(cfg: RuntimeConnection) {
     this.cfg = cfg;
     this.base = cfg.url.replace(/\/+$/, '');
     this.cookie = null;
@@ -39,12 +51,14 @@ class QbittorrentClient {
     this.cookie = cookies.length ? cookies.join('; ') : null; // null = auth bypass (whitelisted subnet)
   }
 
-  async call(path, { method = 'GET', form, multipart } = {}, retried = false) {
+  async call<T = unknown>(path: string, { method = 'GET', form, multipart }: {
+    method?: string; form?: Record<string, string>; multipart?: FormData;
+  } = {}, retried = false): Promise<T> {
     if (this.cookie === null && !this.triedLogin) {
       this.triedLogin = true;
       await this.login();
     }
-    const headers = { Referer: this.base };
+    const headers: Record<string, string> = { Referer: this.base };
     if (this.cookie) headers.Cookie = this.cookie;
     let body;
     if (form) {
@@ -57,18 +71,17 @@ class QbittorrentClient {
     if (res.status === 403 && !retried) {
       await res.arrayBuffer();
       await this.login();
-      return this.call(path, { method, form, multipart }, true);
+      return this.call<T>(path, { method, form, multipart }, true);
     }
     if (!res.ok) {
-      const err = new Error(`HTTP ${res.status} on ${path}`);
-      err.status = res.status;
+      const err = Object.assign(new Error(`HTTP ${res.status} on ${path}`), { status: res.status });
       throw err;
     }
     const type = res.headers.get('content-type') || '';
-    return type.includes('json') ? res.json() : res.text();
+    return (type.includes('json') ? await res.json() : await res.text()) as T;
   }
 
-  async fetchState() {
+  async fetchState(): Promise<ClientState> {
     if (!this.version) {
       this.version = String(await this.call('app/version')).trim();
       const major = parseInt(this.version.replace(/^v/, ''), 10);
@@ -77,7 +90,7 @@ class QbittorrentClient {
     // Changes-only: sync/maindata returns only torrents/fields that changed since `rid`.
     let r;
     try {
-      r = await this.call(`sync/maindata?rid=${this.rid}`);
+      r = await this.call<QbittorrentSync>(`sync/maindata?rid=${this.rid}`);
     } catch (e) {
       this.resync();
       throw e;
@@ -87,7 +100,7 @@ class QbittorrentClient {
       this.server = {};
     }
     const changed = Object.entries(r.torrents || {});
-    for (const [hash, t] of changed) this.store.set(hash, Object.assign(this.store.get(hash) || {}, t));
+    for (const [hash, t] of changed) this.store.set(hash, { ...this.store.get(hash), ...t } as QbittorrentTorrent);
     for (const hash of r.torrents_removed || []) this.store.delete(hash);
     Object.assign(this.server, r.server_state || {});
     this.rid = r.rid || 0;
@@ -101,19 +114,19 @@ class QbittorrentClient {
     };
   }
 
-  async pauseLike(modern, legacy, hashes) {
+  async pauseLike(modern: string, legacy: string, hashes: string[]) {
     const form = { hashes: hashes.join('|') };
     if (this.legacyPause === true) return this.call(`torrents/${legacy}`, { method: 'POST', form });
     try {
       return await this.call(`torrents/${modern}`, { method: 'POST', form });
     } catch (e) {
-      if (e.status !== 404) throw e;
+      if (errorDetails(e).status !== 404) throw e;
       this.legacyPause = true;
       return this.call(`torrents/${legacy}`, { method: 'POST', form });
     }
   }
 
-  async action(action, hashes, opts = {}) {
+  async action(action: Action, hashes: string[], opts: ActionOptions = {}) {
     const form = { hashes: hashes.join('|') };
     switch (action) {
       case 'start': return this.pauseLike('start', 'resume', hashes);
@@ -126,9 +139,9 @@ class QbittorrentClient {
     }
   }
 
-  async meta() {
+  async meta(): Promise<ClientMeta> {
     const [path, cats, tags] = await Promise.all([
-      this.call('app/defaultSavePath'), this.call('torrents/categories'), this.call('torrents/tags'),
+      this.call<string>('app/defaultSavePath'), this.call<Record<string, QbittorrentCategory>>('torrents/categories'), this.call<string[]>('torrents/tags'),
     ]);
     const catList = Object.values(cats || {});
     return {
@@ -141,21 +154,21 @@ class QbittorrentClient {
     };
   }
 
-  async unsupported() { return []; }
+  async unsupported(): Promise<string[]> { return []; }
 
   /** Create the category up front if it doesn't exist (409 = already exists). */
-  async prepareAdd(opts) {
+  async prepareAdd(opts: AddOptions) {
     if (!opts.category) return;
     try {
       await this.call('torrents/createCategory', { method: 'POST', form: { category: opts.category, savePath: '' } });
     } catch (e) {
-      if (e.status !== 409) throw e;
+      if (errorDetails(e).status !== 409) throw e;
     }
   }
 
-  async add(item, opts = {}) {
+  async add(item: AddItem, opts: AddOptions = {}): Promise<OperationResult> {
     const fd = new FormData();
-    if (item.magnet) fd.append('urls', item.magnet);
+    if (item.magnet !== undefined) fd.append('urls', item.magnet);
     else fd.append('torrents', new Blob([Buffer.from(item.file.data, 'base64')], { type: 'application/x-bittorrent' }), item.file.name || 'file.torrent');
     if (opts.savePath) fd.append('savepath', opts.savePath);
     if (opts.category) fd.append('category', opts.category);
@@ -172,7 +185,7 @@ class QbittorrentClient {
   }
 }
 
-function normalize(hash, t) {
+function normalize(hash: string, t: QbittorrentTorrent): Torrent {
   return {
     hash,
     name: t.name,
@@ -193,5 +206,3 @@ function normalize(hash, t) {
     label: [t.category, t.tags].filter(Boolean).join(', '),
   };
 }
-
-module.exports = QbittorrentClient;

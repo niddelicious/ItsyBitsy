@@ -1,5 +1,7 @@
-'use strict';
-const { request, cookiesFrom } = require('./http');
+import { request, cookiesFrom } from './http';
+import { errorDetails } from '../errors';
+import type { Action, ActionOptions, AddItem, AddOptions, ClientMeta, ClientState, OperationResult, RuntimeConnection, Torrent, TorrentClient, TorrentState } from '../types';
+import type { DelugeAddOptions, DelugeResponses } from './types';
 
 const FIELDS = [
   'name', 'state', 'progress', 'total_wanted', 'total_done', 'total_uploaded',
@@ -7,13 +9,21 @@ const FIELDS = [
   'num_peers', 'save_path', 'time_added', 'label', 'message',
 ];
 
-const STATE_MAP = {
+const STATE_MAP: Record<string, TorrentState> = {
   Downloading: 'downloading', Seeding: 'seeding', Paused: 'paused', Checking: 'checking',
   Queued: 'queued', Error: 'error', Allocating: 'downloading', Moving: 'moving',
 };
 
-class DelugeClient {
-  constructor(cfg) {
+export default class DelugeClient implements TorrentClient {
+  cfg: RuntimeConnection;
+  url: string;
+  cookie: string | null;
+  seq: number;
+  version: string | null;
+  labelPlugin?: boolean;
+  pluginCheckedAt?: number;
+
+  constructor(cfg: RuntimeConnection) {
     this.cfg = cfg;
     let url = cfg.url.replace(/\/+$/, '');
     if (!/\/json$/.test(url)) url += '/json';
@@ -23,8 +33,8 @@ class DelugeClient {
     this.version = null;
   }
 
-  async raw(method, params = []) {
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  async raw<M extends keyof DelugeResponses>(method: M, params: unknown[] = []): Promise<DelugeResponses[M]> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (this.cookie) headers.Cookie = this.cookie;
     const res = await request(this.url, {
       method: 'POST', headers, body: JSON.stringify({ method, params, id: ++this.seq }),
@@ -32,10 +42,9 @@ class DelugeClient {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const cookies = cookiesFrom(res);
     if (cookies.length) this.cookie = cookies.join('; ');
-    const body = await res.json();
+    const body = await res.json() as { result: DelugeResponses[M]; error?: { message?: string; code: number } };
     if (body.error) {
-      const err = new Error(body.error.message || 'Deluge error');
-      err.code = body.error.code;
+      const err = Object.assign(new Error(body.error.message || 'Deluge error'), { code: body.error.code });
       throw err;
     }
     return body.result;
@@ -64,21 +73,21 @@ class DelugeClient {
     throw new Error('could not connect web UI to the Deluge daemon');
   }
 
-  async call(method, params = [], retried = false) {
+  async call<M extends keyof DelugeResponses>(method: M, params: unknown[] = [], retried = false): Promise<DelugeResponses[M]> {
     if (!this.cookie) await this.login();
     try {
       return await this.raw(method, params);
     } catch (e) {
       // code 1 = not authenticated; also re-check daemon connection once.
       if (retried) throw e;
-      if (e.code === 1) await this.login();
-      else if (/unknown method|not connected/i.test(e.message)) await this.ensureDaemon();
+      if (errorDetails(e).code === 1) await this.login();
+      else if (/unknown method|not connected/i.test(errorDetails(e).message)) await this.ensureDaemon();
       else throw e;
       return this.call(method, params, true);
     }
   }
 
-  async fetchState() {
+  async fetchState(): Promise<ClientState> {
     const ui = await this.call('web.update_ui', [FIELDS, {}]);
     if (ui && ui.connected === false) {
       await this.ensureDaemon();
@@ -87,7 +96,7 @@ class DelugeClient {
     if (!this.version) {
       try { this.version = String(await this.call('daemon.info')); } catch { this.version = 'deluge'; }
     }
-    const torrents = Object.entries((ui && ui.torrents) || {}).map(([hash, t]) => ({
+    const torrents = Object.entries((ui && ui.torrents) || {}).map(([hash, t]): Torrent => ({
       hash,
       name: t.name,
       state: STATE_MAP[t.state] || 'unknown',
@@ -112,17 +121,17 @@ class DelugeClient {
   }
 
   /** Try the Deluge 2 batch method; fall back to one call per torrent (Deluge 1.3). */
-  async batch(multi, single, hashes, extra = []) {
+  async batch(multi: keyof DelugeResponses, single: keyof DelugeResponses, hashes: string[], extra: unknown[] = []) {
     try {
       return await this.call(multi, [hashes, ...extra]);
     } catch (e) {
-      if (!/unknown method/i.test(e.message)) throw e;
+      if (!/unknown method/i.test(errorDetails(e).message)) throw e;
       for (const h of hashes) await this.call(single, [single === 'core.remove_torrent' ? h : [h], ...extra]);
       return null;
     }
   }
 
-  async action(action, hashes, opts = {}) {
+  async action(action: Action, hashes: string[], opts: ActionOptions = {}) {
     switch (action) {
       case 'start': return this.batch('core.resume_torrents', 'core.resume_torrent', hashes);
       case 'stop': return this.batch('core.pause_torrents', 'core.pause_torrent', hashes);
@@ -144,12 +153,12 @@ class DelugeClient {
 
   get isV2() { return /^2\./.test(this.version || ''); }
 
-  async meta() {
+  async meta(): Promise<ClientMeta> {
     if (!this.version) {
       try { this.version = String(await this.call('daemon.info')); } catch { this.version = 'deluge'; }
     }
     const path = await this.call('core.get_config_value', ['download_location']);
-    let freeSpace = null;
+    let freeSpace: number | null = null;
     try { freeSpace = await this.call('core.get_free_space', [path]); } catch { /* ignore */ }
     const label = await this.hasLabelPlugin();
     const labels = label ? ((await this.call('label.get_labels')) || []).slice().sort() : [];
@@ -162,7 +171,7 @@ class DelugeClient {
     };
   }
 
-  async unsupported(opts) {
+  async unsupported(opts: AddOptions) {
     const out = [];
     if (opts.category && !(await this.hasLabelPlugin())) out.push('label ignored: Label plugin is not enabled');
     if (opts.tags && opts.tags.length) out.push('tags not supported (Deluge has a single label)');
@@ -173,31 +182,29 @@ class DelugeClient {
   }
 
   /** Deluge labels are lowercase and must exist before use. */
-  labelName(category) { return String(category || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_'); }
+  labelName(category?: string) { return String(category || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_'); }
 
-  async prepareAdd(opts) {
+  async prepareAdd(opts: AddOptions) {
     if (!opts.category || !(await this.hasLabelPlugin())) return;
     const name = this.labelName(opts.category);
     const labels = (await this.call('label.get_labels')) || [];
     if (!labels.includes(name)) await this.call('label.add', [name]);
   }
 
-  async add(item, opts = {}) {
-    const options = { add_paused: !!opts.paused };
+  async add(item: AddItem, opts: AddOptions = {}): Promise<OperationResult> {
+    const options: DelugeAddOptions = { add_paused: !!opts.paused };
     if (opts.savePath) options.download_location = opts.savePath;
     if (opts.firstLast) options.prioritize_first_last_pieces = true;
     if (opts.sequential && this.isV2) options.sequential_download = true;
     if (opts.skipCheck && this.isV2) options.seed_mode = true;
     let id;
-    if (item.magnet && item.magnet.startsWith('magnet:')) id = await this.call('core.add_torrent_magnet', [item.magnet, options]);
-    else if (item.magnet) id = await this.call('core.add_torrent_url', [item.magnet, options]);
+    if (item.magnet !== undefined && item.magnet.startsWith('magnet:')) id = await this.call('core.add_torrent_magnet', [item.magnet, options]);
+    else if (item.magnet !== undefined) id = await this.call('core.add_torrent_url', [item.magnet, options]);
     else id = await this.call('core.add_torrent_file', [item.file.name || 'file.torrent', item.file.data, options]);
     if (!id) return { ok: true, duplicate: true };
     if (opts.category && this.labelPlugin) {
-      try { await this.call('label.set_torrent', [id, this.labelName(opts.category)]); } catch (e) { return { ok: true, note: `added, but label failed: ${e.message}` }; }
+      try { await this.call('label.set_torrent', [id, this.labelName(opts.category)]); } catch (e) { return { ok: true, note: `added, but label failed: ${errorDetails(e).message}` }; }
     }
     return { ok: true };
   }
 }
-
-module.exports = DelugeClient;

@@ -1,14 +1,39 @@
-'use strict';
-const crypto = require('crypto');
-const TransmissionClient = require('./clients/transmission');
-const QbittorrentClient = require('./clients/qbittorrent');
-const DelugeClient = require('./clients/deluge');
+import crypto from 'node:crypto';
+import TransmissionClient from './clients/transmission';
+import QbittorrentClient from './clients/qbittorrent';
+import DelugeClient from './clients/deluge';
+import { errorDetails } from './errors';
+import type { Action, ActionOptions, AddItem, AddOptions, AddResult, AddTarget, ClientState, HubMeta, HubState, HubTorrent, InstanceState, RuntimeConnection, Settings, Torrent, TorrentClient } from './types';
 
-const CLIENTS = { transmission: TransmissionClient, qbittorrent: QbittorrentClient, deluge: DelugeClient };
+export const CLIENTS = { transmission: TransmissionClient, qbittorrent: QbittorrentClient, deluge: DelugeClient };
 
-class Hub {
+interface RefreshResult {
+  at: number;
+  ms: number;
+  data: ClientState | null;
+  error: string | null;
+}
+interface Instance {
+  cfg: RuntimeConnection;
+  client: TorrentClient;
+  last: RefreshResult | null;
+  inflight: Promise<RefreshResult> | null;
+  meta: { at: number; data: HubMeta } | null;
+}
+
+export class Hub {
+  cacheMs: number;
+  timeoutMs: number;
+  instances: Instance[];
+  byId: Map<string, Instance>;
+  boot: string;
+  rev: number;
+  known: Map<string, { t: HubTorrent; rev: number }>;
+  tombs: { id: string; rev: number; at: number }[];
+  prunedRev: number;
+  tombTtlMs: number;
   /** settings: { cacheMs, timeoutMs, tombstoneMs }; instances: connection configs incl. decrypted passwords. */
-  constructor(settings = {}, instances = []) {
+  constructor(settings: Settings = {}, instances: RuntimeConnection[] = []) {
     this.cacheMs = settings.cacheMs ?? 1500;
     this.timeoutMs = settings.timeoutMs ?? 8000;
     this.instances = [];
@@ -24,7 +49,7 @@ class Hub {
     this.setInstances(instances);
   }
 
-  makeClient(cfg) {
+  makeClient(cfg: RuntimeConnection): TorrentClient {
     const Client = CLIENTS[cfg.type];
     if (!Client) throw new Error(`unknown client type ${cfg.type}`);
     return new Client({ timeoutMs: this.timeoutMs, ...cfg });
@@ -35,7 +60,7 @@ class Hub {
    * client (and its login session); changed ones get a fresh client. Torrents of removed connections are
    * reported to browsers as removed on the next poll.
    */
-  setInstances(cfgs) {
+  setInstances(cfgs: RuntimeConnection[]) {
     const old = this.byId;
     this.instances = cfgs.map((cfg) => {
       const prev = old.get(cfg.id);
@@ -46,14 +71,14 @@ class Hub {
   }
 
   /** Try a connection config without adding it. */
-  async test(cfg) {
+  async test(cfg: RuntimeConnection) {
     const start = Date.now();
     const client = this.makeClient(cfg);
     const d = await client.fetchState();
     return { ok: true, version: d.version, torrents: d.torrents.length, latencyMs: Date.now() - start };
   }
 
-  async refresh(inst, force) {
+  async refresh(inst: Instance, force = false): Promise<RefreshResult> {
     if (!force && inst.last && Date.now() - inst.last.at < this.cacheMs) return inst.last;
     if (inst.inflight) return inst.inflight;
     inst.inflight = (async () => {
@@ -62,7 +87,7 @@ class Hub {
         const data = await inst.client.fetchState();
         inst.last = { at: Date.now(), ms: Date.now() - start, data, error: null };
       } catch (e) {
-        inst.last = { at: Date.now(), ms: Date.now() - start, data: null, error: e.message };
+        inst.last = { at: Date.now(), ms: Date.now() - start, data: null, error: errorDetails(e).message };
       }
       inst.inflight = null;
       return inst.last;
@@ -70,7 +95,7 @@ class Hub {
     return inst.inflight;
   }
 
-  invalidate(ids) {
+  invalidate(ids: Iterable<string>) {
     for (const id of ids) {
       const inst = this.byId.get(id);
       if (!inst) continue;
@@ -83,10 +108,10 @@ class Hub {
    * since: cursor from a previous response ("boot.rev"). Returns only torrents changed after it
    * plus ids removed after it, or everything (full: true) when the cursor is missing or too old.
    */
-  async state(since) {
+  async state(since?: string | null): Promise<HubState> {
     const results = await Promise.all(this.instances.map((i) => this.refresh(i)));
-    const instances = [];
-    const seen = new Set();
+    const instances: InstanceState[] = [];
+    const seen = new Set<string>();
     let fetched = 0;
     results.forEach((r, idx) => {
       const { cfg } = this.instances[idx];
@@ -117,7 +142,7 @@ class Hub {
         this.tombs.push({ id, rev: ++this.rev, at: now });
       }
     }
-    while (this.tombs.length && now - this.tombs[0].at > this.tombTtlMs) this.prunedRev = this.tombs.shift().rev;
+    while (this.tombs.length && now - this.tombs[0].at > this.tombTtlMs) this.prunedRev = this.tombs.shift()!.rev;
 
     let sinceRev = -1;
     if (since) {
@@ -125,7 +150,7 @@ class Hub {
       if (boot === this.boot) sinceRev = Number(rev);
     }
     const full = !(sinceRev >= this.prunedRev && sinceRev <= this.rev);
-    const torrents = [];
+    const torrents: HubTorrent[] = [];
     for (const { t, rev } of this.known.values()) if (full || rev > sinceRev) torrents.push(t);
     const removed = full ? [] : this.tombs.filter((x) => x.rev > sinceRev).map((x) => x.id);
 
@@ -133,22 +158,22 @@ class Hub {
   }
 
   /** ids are "instanceId:hash"; actions are grouped per instance and run in parallel. */
-  async action(action, ids, opts) {
-    const groups = new Map();
+  async action(action: Action, ids: string[], opts?: ActionOptions) {
+    const groups = new Map<string, string[]>();
     for (const id of ids || []) {
       const i = id.indexOf(':');
       const inst = id.slice(0, i);
       const hash = id.slice(i + 1);
       if (!this.byId.has(inst) || !hash) continue;
       if (!groups.has(inst)) groups.set(inst, []);
-      groups.get(inst).push(hash);
+      groups.get(inst)!.push(hash);
     }
     const results = await Promise.all([...groups].map(async ([instId, hashes]) => {
       try {
-        await this.byId.get(instId).client.action(action, hashes, opts);
+        await this.byId.get(instId)!.client.action(action, hashes, opts);
         return { instance: instId, ok: true, count: hashes.length };
       } catch (e) {
-        return { instance: instId, ok: false, error: e.message, count: hashes.length };
+        return { instance: instId, ok: false, error: errorDetails(e).message, count: hashes.length };
       }
     }));
     this.invalidate(groups.keys());
@@ -156,13 +181,13 @@ class Hub {
   }
 
   /** Add-dialog data for one instance: default folder, free space, categories/labels, tags, capabilities. */
-  async meta(instId, fresh) {
-    const inst = this.byId.get(instId);
+  async meta(instId: string | null, fresh = false) {
+    const inst = instId ? this.byId.get(instId) : undefined;
     if (!inst) throw Object.assign(new Error('unknown instance'), { status: 404 });
     if (!fresh && inst.meta && Date.now() - inst.meta.at < 60000) return inst.meta.data;
     const m = await inst.client.meta();
     // Folder suggestions: configured favourites, the client default, category folders, and where existing torrents live.
-    const counts = new Map();
+    const counts = new Map<string, number>();
     for (const { t } of this.known.values()) {
       if (t.instance === instId && t.savePath) counts.set(t.savePath, (counts.get(t.savePath) || 0) + 1);
     }
@@ -177,28 +202,29 @@ class Hub {
    * targets: [{ id, savePath, category }]; shared: { tags[], paused, sequential, skipCheck, firstLast }.
    * Every item (magnet/URL/.torrent) goes to every target, each with its own folder and category.
    */
-  async add(targets, items, shared) {
+  async add(targets: AddTarget[], items: AddItem[], shared: AddOptions): Promise<AddResult[]> {
     const valid = (targets || []).filter((t) => t && this.byId.has(t.id));
     const results = await Promise.all(valid.map(async (target) => {
-      const client = this.byId.get(target.id).client;
+      const inst = this.byId.get(target.id)!;
+      const client = inst.client;
       const opts = { ...shared, savePath: target.savePath || '', category: target.category || '' };
-      const out = [];
+      const out: AddResult[] = [];
       try {
         const notes = await client.unsupported(opts);
         if (notes.length) out.push({ instance: target.id, item: 'options', ok: true, note: notes.join('; ') });
         await client.prepareAdd(opts);
       } catch (e) {
-        return [{ instance: target.id, item: 'all', ok: false, error: e.message }];
+        return [{ instance: target.id, item: 'all', ok: false, error: errorDetails(e).message }];
       }
       for (const item of items) {
-        const label = item.magnet ? shortName(item.magnet) : item.file.name;
+        const label = item.magnet !== undefined ? shortName(item.magnet) : item.file.name;
         try {
           out.push({ instance: target.id, item: label, ...(await client.add(item, opts)) });
         } catch (e) {
-          out.push({ instance: target.id, item: label, ok: false, error: e.message });
+          out.push({ instance: target.id, item: label, ok: false, error: errorDetails(e).message });
         }
       }
-      if (this.byId.get(target.id).meta) this.byId.get(target.id).meta.at = 0; // new categories/labels may exist now
+      if (inst.meta) inst.meta.at = 0; // new categories/labels may exist now
       return out;
     }));
     this.invalidate(valid.map((t) => t.id));
@@ -206,17 +232,15 @@ class Hub {
   }
 }
 
-function sameTorrent(a, b) {
-  for (const k in b) if (a[k] !== b[k]) return false;
+function sameTorrent(a: Torrent, b: Torrent) {
+  for (const k of Object.keys(b) as (keyof Torrent)[]) if (a[k] !== b[k]) return false;
   return true;
 }
 
-function shortName(link) {
+function shortName(link: string) {
   const m = /[?&]dn=([^&]+)/.exec(link);
   if (m) {
     try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch { return m[1]; }
   }
   return link.length > 60 ? link.slice(0, 57) + '…' : link;
 }
-
-module.exports = { Hub, CLIENTS };
