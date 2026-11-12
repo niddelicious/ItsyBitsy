@@ -1,1 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#5b8cff"/><path d="M32 4v16" stroke="#fff" stroke-width="2" stroke-linecap="round"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M27 30l-8-7-7 3"/><path d="M26 35l-10-3-7 5"/><path d="M26 40l-9 3-5 8"/><path d="M28 44l-5 7v6"/><path d="M37 30l8-7 7 3"/><path d="M38 35l10-3 7 5"/><path d="M38 40l9 3 5 8"/><path d="M36 44l5 7v6"/></g><g fill="#fff"><circle cx="32" cy="26" r="6"/><ellipse cx="32" cy="40" rx="8" ry="10"/></g><g fill="#5b8cff"><circle cx="30" cy="25" r="1.4"/><circle cx="34" cy="25" r="1.4"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <g id="legs">
+      <path d="M385 220 330 345q-12 28 12 48l113 77"/>
+      <path d="M255 290 250 370q-4 55 50 75l85 30"/>
+      <path d="M215 675 240 565q8-38 50-42l65-4"/>
+      <path d="M345 790 295 645q-8-25 12-42l48-40"/>
+    </g>
+  </defs>
+  <rect width="1024" height="1024" rx="200" fill="#161616"/>
+  <g fill="none" stroke="#f2efe8" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#legs"/>
+    <use href="#legs" transform="matrix(-1 0 0 1 1024 0)"/>
+    <circle cx="512" cy="590" r="160" fill="#161616"/>
+    <circle cx="512" cy="405" r="132" fill="#161616" stroke="none"/>
+    <path d="M512 318v308M452 566l60 60 60-60M452 640l60 60 60-60" stroke="#e5383b"/>
+    <circle cx="512" cy="405" r="92"/>
+  </g>
+</svg>

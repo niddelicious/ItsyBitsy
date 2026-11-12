@@ -83,7 +83,8 @@ function eventTarget(event: Event): HTMLElement {
   }
   const $$ = (s: string, r: ParentNode = document) => [...r.querySelectorAll<HTMLElement>(s)];
   const POLL_MS = 2000;
-  const PALETTE = ['#5b8cff', '#f2994a', '#3ccf8e', '#c77dff', '#f25f5c', '#2ec4d6', '#f0b429', '#ff7eb6'];
+  // Theme-aware defaults; see --inst-1..8 in style.css.
+  const PALETTE = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `var(--inst-${n})`);
   const STATES = [
     ['all', 'All'], ['active', 'Active'], ['downloading', 'Downloading'], ['seeding', 'Seeding'],
     ['completed', 'Completed'], ['paused', 'Paused'], ['queued', 'Queued'], ['checking', 'Checking'],

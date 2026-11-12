@@ -140,6 +140,7 @@ npm ci
 npm run typecheck
 DATA_DIR=./data AUTH_MODE=none npm start
 npm test        # integration tests (fake Transmission/qBittorrent/Deluge) + auth tests (fake Authentik)
+npm run theme   # regenerate the colour theme in public/style.css from the logo colours
 ```
 
 `npm run build` compiles the server and tests to `dist/src` and `dist/test`, and the
@@ -148,3 +149,8 @@ After building, run `node dist/src/server.js` to start without rebuilding.
 Static assets remain in `public`; the server serves the compiled browser script at
 the existing `/app.js` URL. Docker builds TypeScript in a separate build stage and
 ships only compiled JavaScript and static assets, without development dependencies.
+
+The colours are generated with Google's Material 3 colour library from the logo: red `#e5383b`
+(primary) and off-white `#f2efe8` (neutrals). Dark mode is the default; light and high-contrast
+variants follow `prefers-color-scheme` and `prefers-contrast`. To change them, edit the colours at the
+top of `scripts/gen-theme.mjs` and run `npm run theme`; it prints a WCAG contrast report.
