@@ -184,7 +184,7 @@ function eventTarget(event: Event): HTMLElement {
     $('#loginPassword').hidden = proxy;
     $('#loginSubmit').hidden = proxy;
     $('#loginInfo').hidden = !proxy;
-    $('#loginInfo').textContent = proxy ? 'Not signed in. Open Torrent Hub through your Authentik-protected address.' : '';
+    $('#loginInfo').textContent = proxy ? 'Not signed in. Open ItsyBitsy through your Authentik-protected address.' : '';
     if (!proxy) $('#loginPassword').focus();
   }
 
@@ -272,7 +272,7 @@ function eventTarget(event: Event): HTMLElement {
     mk('dl', `↓ ${bytes(dl)}/s`);
     mk('ul', `↑ ${bytes(ul)}/s`);
     mk('', `${count} torrents · ${online}/${shown.length} online`);
-    document.title = `↓ ${bytes(dl)}/s ↑ ${bytes(ul)}/s · Torrent Hub`;
+    document.title = `↓ ${bytes(dl)}/s ↑ ${bytes(ul)}/s · ItsyBitsy`;
   }
 
   // ---------- tabs ----------
@@ -882,7 +882,7 @@ function eventTarget(event: Event): HTMLElement {
     if (b.dataset.menu === 'magnet') {
       try {
         navigator.registerProtocolHandler('magnet', `${location.origin}${location.pathname}?magnet=%s`);
-        toast('Magnet links will now open in Torrent Hub (confirm in your browser if asked)');
+        toast('Magnet links will now open in ItsyBitsy (confirm in your browser if asked)');
       } catch (err) {
         toast(`Your browser refused: ${errorMessage(err)}. This usually needs HTTPS.`, true);
       }

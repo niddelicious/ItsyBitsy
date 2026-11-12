@@ -1,5 +1,5 @@
 {
-  "name": "torrent-hub",
+  "name": "itsybitsy-hub",
   "version": "1.0.0",
   "description": "One web UI for many Transmission, qBittorrent and Deluge instances",
   "main": "dist/src/server.js",

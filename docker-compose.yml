@@ -1,8 +1,8 @@
 services:
-  torrent-hub:
+  itsybitsy-hub:
     build: .
-    image: torrent-hub:latest
-    container_name: torrent-hub
+    image: itsybitsy-hub:latest
+    container_name: itsybitsy-hub
     restart: unless-stopped
     ports:
       - "8090:8080"

@@ -322,7 +322,7 @@ test('connections CRUD', async () => {
 test('serves the UI', async () => {
   const res = await fetch(base + '/');
   assert.equal(res.status, 200);
-  assert.match(await res.text(), /Torrent Hub/);
+  assert.match(await res.text(), /ItsyBitsy/);
   assert.equal((await fetch(base + '/../src/server.js')).status, 404);
   assert.equal((await fetch(base + '/app.ts')).status, 404);
   assert.equal((await fetch(base + '/style.css')).status, 200);

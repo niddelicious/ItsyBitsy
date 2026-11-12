@@ -1,4 +1,4 @@
-# Torrent Hub
+# ItsyBitsy
 
 A single web UI for many **Transmission**, **qBittorrent** and **Deluge** instances. It shows all your torrents in one list, lets you run bulk actions across clients, and can add magnets or `.torrent` files to one or several instances at once. It works on desktop and phone, and you can add it to your home screen.
 
@@ -61,12 +61,12 @@ The hub signs users in with Authentik directly, so your reverse proxy needs no s
    - Redirect URI: `https://torrents.example.com/auth/callback` (your `PUBLIC_URL` + `/auth/callback`)
    - Signing key: any certificate (RS256). Leaving it empty also works; tokens are then HS256-signed with the client secret.
    - Scopes: the defaults (`openid`, `email`, `profile`). Authentik's `profile` scope includes `groups`.
-2. Create an **Application** that uses the provider, e.g. slug `torrent-hub`. Bind it to the users or groups who may sign in.
+2. Create an **Application** that uses the provider, e.g. slug `itsybitsy-hub`. Bind it to the users or groups who may sign in.
 3. In `.env`:
    ```
    AUTH_MODE=oidc
    PUBLIC_URL=https://torrents.example.com
-   OIDC_ISSUER=https://auth.example.com/application/o/torrent-hub/
+   OIDC_ISSUER=https://auth.example.com/application/o/itsybitsy-hub/
    OIDC_CLIENT_ID=…
    OIDC_CLIENT_SECRET=…        # or OIDC_CLIENT_SECRET_FILE
    ADMIN_GROUP=torrent-admins

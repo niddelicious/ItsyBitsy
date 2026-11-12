@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import type { ClientType, Connection, ConnectionInput, RuntimeConnection, StoreData } from './types';
 
 export const TYPES: ClientType[] = ['transmission', 'qbittorrent', 'deluge'];
+// Do not rename: changing this breaks decryption of passwords already stored in hub.json.
 const AAD = Buffer.from('torrent-hub/v1');
 
 /** Read NAME, or the file named by NAME_FILE (Docker secrets). */

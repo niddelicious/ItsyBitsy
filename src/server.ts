@@ -213,7 +213,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`torrent-hub listening on :${PORT} – auth: ${auth.mode}${auth.adminGroup ? ` (admins: ${auth.adminGroup})` : ''}, data: ${store.file}, ${hub.instances.length} connection(s)`);
+  console.log(`itsybitsy listening on :${PORT} – auth: ${auth.mode}${auth.adminGroup ? ` (admins: ${auth.adminGroup})` : ''}, data: ${store.file}, ${hub.instances.length} connection(s)`);
   if (auth.mode === 'none') console.warn('WARNING: AUTH_MODE is none – the UI is open to anyone who can reach it.');
   if (store.keySource === 'file') console.warn(`NOTE: connection passwords are encrypted with ${path.join(DATA_DIR, 'secret.key')}. Set HUB_SECRET_KEY to keep the key out of the data volume.`);
 });

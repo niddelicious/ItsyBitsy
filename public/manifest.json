@@ -1,6 +1,6 @@
 {
-  "name": "Torrent Hub",
-  "short_name": "Torrents",
+  "name": "ItsyBitsy",
+  "short_name": "ItsyBitsy",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0f1115",
