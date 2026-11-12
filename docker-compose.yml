@@ -1,7 +1,7 @@
 services:
   itsybitsy-hub:
-    build: .
-    image: itsybitsy-hub:latest
+    image: git.nidde.nu/typescript/itsybitsy-hub:latest
+    # build: .                                     # build from source instead of pulling
     container_name: itsybitsy-hub
     restart: unless-stopped
     ports:
@@ -10,6 +10,10 @@ services:
       - ./data:/data                               # connections + encrypted passwords (hub.json)
       # - ./config.json:/config/config.json:ro     # optional: imported once on first start, then unused
     env_file: .env
+    environment:
+      # Required. Compose refuses to start without it (the container checks it too).
+      # Using HUB_SECRET_KEY_FILE with a Docker secret instead? Remove this line.
+      HUB_SECRET_KEY: ${HUB_SECRET_KEY:?set HUB_SECRET_KEY in .env - generate one with openssl rand -base64 32}
     networks:
       - torrents            # same network as your torrent containers (and your reverse proxy)
 

@@ -916,9 +916,6 @@ function eventTarget(event: Event): HTMLElement {
     try {
       const r = await api('/api/connections');
       connections = r.connections;
-      $('#connKeyNote').textContent = r.keySource === 'file'
-        ? 'Passwords are encrypted with a key stored in the data folder. Set HUB_SECRET_KEY to keep the key separate from the data.'
-        : 'Passwords are encrypted with HUB_SECRET_KEY.';
       renderConnList();
       if (!$('#connDialog').open) $('#connDialog').showModal();
     } catch (e) { toast(errorMessage(e), true); }

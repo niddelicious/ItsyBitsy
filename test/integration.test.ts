@@ -50,7 +50,7 @@ async function start() {
   const port = 18000 + Math.floor(Math.random() * 1000);
   base = `http://127.0.0.1:${port}`;
   hub = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
-    env: { ...process.env, CONFIG_PATH: file, DATA_DIR: dataDir, PORT: String(port), APP_PASSWORD: PASSWORD, TR_PASS: 'p', HUB_SECRET_KEY: 'test-key' },
+    env: { ...process.env, CONFIG_PATH: file, DATA_DIR: dataDir, PORT: String(port), APP_PASSWORD: PASSWORD, TR_PASS: 'p', HUB_SECRET_KEY: 'test-key-0123456789abcdefghijklmnopqrstuvwxyz' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise<void>((resolve, reject) => {
@@ -273,7 +273,6 @@ test('legacy config.json was imported into encrypted storage', () => {
 test('connections CRUD', async () => {
   const list = (await call('/api/connections')).json;
   assert.equal(list.connections.length, 7);
-  assert.equal(list.keySource, 'env');
   assert.ok(list.connections.every((c) => !('password' in c)), 'passwords never leave the server');
   assert.equal(present(list.connections.find((c) => c.id === 'tr1')).hasPassword, true);
 

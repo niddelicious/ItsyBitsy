@@ -163,7 +163,7 @@ export interface SessionInfo {
 }
 
 export interface ApiError { error: string; loginUrl?: string | null }
-export interface ConnectionsResponse { connections: PublicConnection[]; keySource?: string }
+export interface ConnectionsResponse { connections: PublicConnection[] }
 export interface OkResponse { ok: boolean; redirect?: string | null }
 export type ApiResponseFor<P extends string> =
   P extends `/api/state${string}` ? HubState :

@@ -14,21 +14,24 @@ const AAD = Buffer.from('itsybitsy-hub/v1');
 /** Read NAME, or the file named by NAME_FILE (Docker secrets). */
 export function readSecretEnv(name: string, env: NodeJS.ProcessEnv = process.env) {
   const file = env[`${name}_FILE`];
-  if (file) return fs.readFileSync(file, 'utf8').trim();
+  if (file) {
+    try { return fs.readFileSync(file, 'utf8').trim(); } catch (e) {
+      throw new Error(`${name}_FILE points to ${file}, which cannot be read (${(e as NodeJS.ErrnoException).code || e}).`);
+    }
+  }
   return env[name] || '';
 }
 
-/** Master key from HUB_SECRET_KEY(_FILE), or a generated key file next to the data. */
-function loadMasterKey(dataDir: string) {
-  const fromEnv = readSecretEnv('HUB_SECRET_KEY');
-  if (fromEnv) return { key: crypto.createHash('sha256').update(fromEnv).digest(), source: 'env' };
-  const keyFile = path.join(dataDir, 'secret.key');
-  if (!fs.existsSync(keyFile)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(keyFile, crypto.randomBytes(32).toString('base64'), { mode: 0o600 });
-  }
-  const raw = Buffer.from(fs.readFileSync(keyFile, 'utf8').trim(), 'base64');
-  return { key: crypto.createHash('sha256').update(raw).digest(), source: 'file' };
+export const MIN_SECRET_LENGTH = 32;
+
+/** Master key from HUB_SECRET_KEY or HUB_SECRET_KEY_FILE (required). */
+export function loadMasterKey(env: NodeJS.ProcessEnv = process.env) {
+  const secret = readSecretEnv('HUB_SECRET_KEY', env);
+  const hint = 'Generate one with `openssl rand -base64 32`, put it in .env as HUB_SECRET_KEY=..., and back it up: '
+    + 'without it the stored connection passwords cannot be decrypted.';
+  if (!secret) throw new Error(`HUB_SECRET_KEY is not set. ${hint}`);
+  if (secret.length < MIN_SECRET_LENGTH) throw new Error(`HUB_SECRET_KEY is too short (${secret.length} characters, need at least ${MIN_SECRET_LENGTH}). ${hint}`);
+  return crypto.createHash('sha256').update(secret).digest();
 }
 
 /** Derive purpose-specific subkeys (password encryption, session signing, …). */
@@ -49,7 +52,6 @@ export class Store {
   dataDir: string;
   file: string;
   log: Pick<Console, 'log' | 'error'>;
-  keySource: string;
   master: Buffer;
   encKey: Buffer;
   data: StoreData;
@@ -60,10 +62,8 @@ export class Store {
     this.dataDir = dataDir;
     this.file = path.join(dataDir, 'hub.json');
     this.log = log;
-    const mk = loadMasterKey(dataDir);
-    this.keySource = mk.source;
-    this.master = mk.key;
-    this.encKey = subkey(mk.key, 'connection-passwords');
+    this.master = loadMasterKey();
+    this.encKey = subkey(this.master, 'connection-passwords');
     this.data = { version: 1, settings: {}, instances: [] };
 
     if (fs.existsSync(this.file)) {

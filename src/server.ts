@@ -17,8 +17,14 @@ const MAX_BODY = 64 * 1024 * 1024;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const STATIC_DIR = path.join(ROOT_DIR, 'public');
 
-const store = new Store({ dataDir: DATA_DIR, legacyConfigPath: LEGACY_CONFIG });
-const auth = new Auth({ signingKey: subkey(store.master, 'session-signing') });
+function startup<T>(make: () => T): T {
+  try { return make(); } catch (e) {
+    console.error(`Configuration error: ${errorDetails(e).message}`);
+    process.exit(1);
+  }
+}
+const store = startup(() => new Store({ dataDir: DATA_DIR, legacyConfigPath: LEGACY_CONFIG }));
+const auth = startup(() => new Auth({ signingKey: subkey(store.master, 'session-signing') }));
 const hub = new Hub(store.data.settings, store.runtimeInstances());
 const syncHub = () => hub.setInstances(store.runtimeInstances());
 
@@ -102,7 +108,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (url.pathname === '/api/connections' || url.pathname.startsWith('/api/connections/')) {
     if (!user.admin) return send(req, res, 403, { error: 'only admins can manage connections' });
     const id = decodeURIComponent(url.pathname.slice('/api/connections/'.length));
-    if (route === 'GET /api/connections') return send(req, res, 200, { connections: store.list(), keySource: store.keySource });
+    if (route === 'GET /api/connections') return send(req, res, 200, { connections: store.list() });
     if (route === 'POST /api/connections') {
       const inst = store.create(await readJson(req));
       syncHub();
@@ -215,7 +221,6 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`itsybitsy listening on :${PORT} – auth: ${auth.mode}${auth.adminGroup ? ` (admins: ${auth.adminGroup})` : ''}, data: ${store.file}, ${hub.instances.length} connection(s)`);
   if (auth.mode === 'none') console.warn('WARNING: AUTH_MODE is none – the UI is open to anyone who can reach it.');
-  if (store.keySource === 'file') console.warn(`NOTE: connection passwords are encrypted with ${path.join(DATA_DIR, 'secret.key')}. Set HUB_SECRET_KEY to keep the key out of the data volume.`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));

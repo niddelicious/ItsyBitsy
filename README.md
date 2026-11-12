@@ -20,11 +20,25 @@ The hub only moves what changed, on both sides:
 ## Setup
 
 ```sh
-cp .env.example .env      # set HUB_SECRET_KEY and the login settings
+Copy `docker-compose.yml` and `.env.example` to the server, then:
+
+```sh
+cp .env.example .env      # set HUB_SECRET_KEY (required) and the login settings
+openssl rand -base64 32   # a good HUB_SECRET_KEY
 docker network create torrents   # if your clients/proxy don't already share a network
 mkdir -p data && sudo chown 1000:1000 data   # the container runs as uid 1000
-docker compose up -d --build
+docker login git.nidde.nu        # only if the image package is private
+docker compose pull && docker compose up -d
 ```
+
+Updating later is `docker compose pull && docker compose up -d`. The image is built and pushed by
+`.gitea/workflows/image.yml` on every push to `main` (`:latest`, `:sha-<commit>`) and for `v*` tags
+(`:1.2.3`, `:1.2`); pin one of those tags in the compose file if you don't want to follow `main`.
+To build from source instead, uncomment `build: .` and run `docker compose up -d --build`.
+
+Without `HUB_SECRET_KEY` (or with one shorter than 32 characters) the container exits at startup with
+`Configuration error: …` in `docker compose logs`, and `docker compose up` itself refuses to start.
+The same goes for missing login settings, such as the OIDC values when `AUTH_MODE=oidc`.
 
 Then open the hub, go to **⋯ → Connections** and add your clients. Use the **container name and internal port** (e.g. `http://transmission-tv:9091`), not the host port, and press **Test** before saving.
 
@@ -37,9 +51,8 @@ Everything lives in `/data`:
 | file | contents |
 |---|---|
 | `hub.json` | connections (type, URL, username, folders, colour, …) and settings. Mode `0600`, written atomically. |
-| `secret.key` | only if `HUB_SECRET_KEY` is **not** set: a generated encryption key |
 
-- Client passwords are encrypted in `hub.json` with AES-256-GCM. The key is derived from `HUB_SECRET_KEY`, or from `secret.key` if that isn't set. Set `HUB_SECRET_KEY` (or `HUB_SECRET_KEY_FILE` for Docker secrets) so a copy of the data folder alone doesn't reveal the passwords. **Back the key up**: without it, the stored passwords can't be decrypted and have to be re-entered.
+- Client passwords are encrypted in `hub.json` with AES-256-GCM. The key is derived from `HUB_SECRET_KEY` (or `HUB_SECRET_KEY_FILE` for Docker secrets), which is kept outside the data folder, so a copy of the data folder alone doesn't reveal the passwords. **Back the key up**: without it, the stored passwords can't be decrypted and have to be re-entered.
 - The browser never receives a client password. The API only reports whether one is saved, and when editing, an empty password field means "keep the saved one".
 - Login sessions are signed with a key derived from the same secret, so they survive restarts. There is no session database.
 - UI preferences (tab, sort, which instances show in All) stay in each browser's local storage.
@@ -93,7 +106,7 @@ ADMIN_GROUP=torrent-admins
 
 | var | default | |
 |---|---|---|
-| `HUB_SECRET_KEY` / `_FILE` | generated file | encrypts stored passwords and signs sessions |
+| `HUB_SECRET_KEY` / `_FILE` | **required** | encrypts stored passwords and signs sessions; at least 32 characters |
 | `AUTH_MODE` | `password` if `APP_PASSWORD` is set, else `none` | `oidc`, `proxy`, `password`, `none` |
 | `ADMIN_GROUP` | – | Authentik group allowed to manage connections |
 | `PUBLIC_URL` | – | external URL (required for oidc; https makes cookies `Secure`) |
