@@ -1,6 +1,6 @@
 {
   "name": "itsybitsy-hub",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "One web UI for many Transmission, qBittorrent and Deluge instances",
   "main": "dist/src/server.js",
   "scripts": {
