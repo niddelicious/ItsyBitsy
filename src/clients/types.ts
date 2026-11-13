@@ -21,6 +21,7 @@ export interface TransmissionTorrent {
   errorString: string;
   labels?: string[];
   metadataPercentComplete?: number;
+  trackers?: { announce: string }[];
 }
 
 export interface TransmissionSession {
@@ -66,6 +67,8 @@ export interface QbittorrentTorrent {
   added_on: number;
   category?: string;
   tags?: string;
+  /** First working tracker; '' while none is working. */
+  tracker?: string;
 }
 export interface QbittorrentServer {
   dl_info_speed?: number;
@@ -98,6 +101,7 @@ export interface DelugeTorrent {
   time_added: number;
   label?: string;
   message?: string;
+  tracker_host?: string;
 }
 export interface DelugeUi {
   connected?: boolean;

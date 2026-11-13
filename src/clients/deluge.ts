@@ -1,12 +1,13 @@
 import { request, cookiesFrom } from './http';
 import { errorDetails } from '../errors';
+import { trackerHost } from './tracker';
 import type { Action, ActionOptions, AddItem, AddOptions, ClientMeta, ClientState, OperationResult, RuntimeConnection, Torrent, TorrentClient, TorrentState } from '../types';
 import type { DelugeAddOptions, DelugeResponses } from './types';
 
 const FIELDS = [
   'name', 'state', 'progress', 'total_wanted', 'total_done', 'total_uploaded',
   'download_payload_rate', 'upload_payload_rate', 'eta', 'ratio', 'num_seeds',
-  'num_peers', 'save_path', 'time_added', 'label', 'message',
+  'num_peers', 'save_path', 'time_added', 'label', 'message', 'tracker_host',
 ];
 
 const STATE_MAP: Record<string, TorrentState> = {
@@ -113,7 +114,8 @@ export default class DelugeClient implements TorrentClient {
       savePath: t.save_path,
       addedAt: Math.round(t.time_added || 0),
       error: t.state === 'Error' ? (t.message || 'error') : null,
-      label: t.label || '',
+      labels: t.label ? [t.label] : [],
+      tracker: trackerHost(t.tracker_host),
     }));
     const stats = (ui && ui.stats) || {};
     // Deluge's web API has no changes-only call, so it is always a full fetch (the hub still diffs it for the browser).

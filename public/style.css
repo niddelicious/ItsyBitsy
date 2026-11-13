@@ -189,6 +189,7 @@ body.single .row .badge { display: none; }
 /* ---------- toolbar ---------- */
 .toolbar { display: flex; gap: 8px; padding: 0 14px 10px; align-items: center; }
 .toolbar #search { flex: 1; }
+.toolbar select.facet { max-width: 200px; text-overflow: ellipsis; }
 .check-all { display: flex; padding: 0 4px; }
 input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; margin: 0; }
 
@@ -274,7 +275,8 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 12
   .toolbar { flex-wrap: wrap; }
   .toolbar #search { flex-basis: calc(100% - 40px); order: -1; }
   .toolbar .check-all { order: -2; }
-  .toolbar select { flex: 1; }
+  .toolbar select { flex: 1 1 130px; min-width: 0; }
+  .toolbar select.facet { max-width: none; }
   .selbar { left: 10px; right: 10px; transform: none; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px; }
   .selbar-actions .btn { flex: 1; padding: 9px 8px; }
   .target-opts { grid-template-columns: 1fr; padding-left: 10px; }

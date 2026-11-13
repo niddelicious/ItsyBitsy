@@ -1,5 +1,6 @@
 import { request, cookiesFrom } from './http';
 import { errorDetails } from '../errors';
+import { trackerHost } from './tracker';
 import type { Action, ActionOptions, AddItem, AddOptions, ClientMeta, ClientState, OperationResult, RuntimeConnection, Torrent, TorrentClient, TorrentState } from '../types';
 import type { QbittorrentCategory, QbittorrentServer, QbittorrentSync, QbittorrentTorrent } from './types';
 
@@ -100,7 +101,13 @@ export default class QbittorrentClient implements TorrentClient {
       this.server = {};
     }
     const changed = Object.entries(r.torrents || {});
-    for (const [hash, t] of changed) this.store.set(hash, { ...this.store.get(hash), ...t } as QbittorrentTorrent);
+    for (const [hash, t] of changed) {
+      const prev = this.store.get(hash);
+      const next = { ...prev, ...t } as QbittorrentTorrent;
+      // `tracker` goes empty while no tracker is working; keep the last known one so the torrent stays under it.
+      if (!next.tracker && prev?.tracker) next.tracker = prev.tracker;
+      this.store.set(hash, next);
+    }
     for (const hash of r.torrents_removed || []) this.store.delete(hash);
     Object.assign(this.server, r.server_state || {});
     this.rid = r.rid || 0;
@@ -203,6 +210,7 @@ function normalize(hash: string, t: QbittorrentTorrent): Torrent {
     savePath: t.save_path,
     addedAt: t.added_on,
     error: t.state === 'error' || t.state === 'missingFiles' ? t.state : null,
-    label: [t.category, t.tags].filter(Boolean).join(', '),
+    labels: [...new Set([t.category || '', ...(t.tags || '').split(',')].map((s) => s.trim()).filter(Boolean))],
+    tracker: trackerHost(t.tracker),
   };
 }

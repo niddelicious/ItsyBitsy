@@ -19,6 +19,8 @@ interface Controls {
   '#addFirstLast': HTMLInputElement;
   '#magnets': HTMLTextAreaElement;
   '#stateFilter': HTMLSelectElement;
+  '#labelFilter': HTMLSelectElement;
+  '#trackerFilter': HTMLSelectElement;
   '#sortBy': HTMLSelectElement;
   '#removeDialog': HTMLDialogElement;
   '#addDialog': HTMLDialogElement;
@@ -101,6 +103,8 @@ function eventTarget(event: Event): HTMLElement {
   const ui = {
     search: '',
     state: store.get<string>('state', 'all'),
+    label: store.get<string>('label', ''),     // '' = any, NONE = no label
+    tracker: store.get<string>('tracker', ''), // '' = any, NONE = no tracker
     sortBy: store.get<keyof HubTorrent>('sortBy', 'addedAt'),
     sortDir: store.get<string>('sortDir', 'desc'),
     tab: (location.hash.match(/^#tab=([\w-]+)/) || [])[1] || store.get('tab', 'all'),
@@ -257,6 +261,8 @@ function eventTarget(event: Event): HTMLElement {
     renderTabInfo();
     if (listChanged) {
       renderStateFilter();
+      renderFacet('label');
+      renderFacet('tracker');
       renderList();
     }
   }
@@ -422,14 +428,70 @@ function eventTarget(event: Event): HTMLElement {
     });
   }
 
+  // ---------- label / tracker filters ----------
+  /** Option value for "torrents without a label/tracker" – can't clash with a real (trimmed) name. */
+  const NONE = '\u0000none';
+  const FACETS = {
+    label: { el: '#labelFilter', any: 'Any label', none: 'No label', values: (t: HubTorrent) => t.labels || [] },
+    tracker: { el: '#trackerFilter', any: 'Any tracker', none: 'No tracker', values: (t: HubTorrent) => (t.tracker ? [t.tracker] : []) },
+  } as const;
+  type Facet = keyof typeof FACETS;
+
+  function matchFacet(t: HubTorrent, f: Facet) {
+    const want = ui[f];
+    if (!want) return true;
+    const vals = FACETS[f].values(t);
+    return want === NONE ? vals.length === 0 : vals.includes(want);
+  }
+
+  /**
+   * Fill a facet dropdown from the torrents in the current tab, with counts. It is hidden while no torrent
+   * there has a value, unless a filter is still set (so it can be cleared). Options are only rebuilt when the
+   * set of values changes, so an open dropdown isn't reset by a poll.
+   */
+  function renderFacet(f: Facet) {
+    const { el, any, none, values } = FACETS[f];
+    const sel = $(el);
+    const base = data.torrents.filter((t) => inView(t.instance));
+    const counts = new Map<string, number>();
+    let without = 0;
+    for (const t of base) {
+      const vals = values(t);
+      if (!vals.length) without++;
+      for (const v of vals) counts.set(v, (counts.get(v) || 0) + 1);
+    }
+    const names = [...counts.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+    if (ui[f] && ui[f] !== NONE && !counts.has(ui[f])) names.push(ui[f]); // keep a stale choice visible, with (0)
+    sel.hidden = !names.length && !ui[f];
+    if (sel.hidden) return;
+
+    const opts: [string, string][] = [['', `${any} (${base.length})`], ...names.map((n): [string, string] => [n, `${n} (${counts.get(n) || 0})`])];
+    if (without || ui[f] === NONE) opts.push([NONE, `${none} (${without})`]);
+    const sig = opts.map(([v]) => v).join('\n');
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
+      sel.replaceChildren(...opts.map(([v, text]) => new Option(text, v)));
+    } else {
+      opts.forEach(([, text], i) => { if (sel.options[i].textContent !== text) sel.options[i].textContent = text; });
+    }
+    sel.value = ui[f];
+    sel.classList.toggle('active', !!ui[f]);
+  }
+
+  for (const f of Object.keys(FACETS) as Facet[]) {
+    const sel = $(FACETS[f].el);
+    sel.addEventListener('change', () => { ui[f] = sel.value; store.set(f, ui[f]); renderFacet(f); renderList(); });
+  }
+
   function computeVisible() {
     const q = ui.search.trim().toLowerCase();
     const terms = q ? q.split(/\s+/) : [];
     const list = data.torrents.filter((t) => {
       if (!inView(t.instance)) return false;
       if (!matchState(t, ui.state)) return false;
+      if (!matchFacet(t, 'label') || !matchFacet(t, 'tracker')) return false;
       if (terms.length) {
-        const hay = `${t.name} ${t.label} ${t.savePath} ${t.hash}`.toLowerCase();
+        const hay = `${t.name} ${(t.labels || []).join(' ')} ${t.tracker} ${t.savePath} ${t.hash}`.toLowerCase();
         return terms.every((w) => hay.includes(w));
       }
       return true;
@@ -485,7 +547,7 @@ function eventTarget(event: Event): HTMLElement {
     set(el, 'state', r.state, STATE_LABEL[t.state] || t.state);
     set(el, 'stateCls', r.state, `state s-${t.state}`, 'className');
     set(el, 'pct', r.pct, pct(t.progress));
-    set(el, 'lbl', r.lbl, t.label || '');
+    set(el, 'lbl', r.lbl, (t.labels || []).join(', '));
     const w = `${Math.min(100, (t.progress || 0) * 100)}%`;
     if (el.cache.w !== w) { el.cache.w = w; r.fill.style.width = w; }
     const barCls = 'bar' + (t.error ? ' err' : t.progress >= 1 ? ' done' : (t.state === 'paused' ? ' paused' : ''));
@@ -503,6 +565,7 @@ function eventTarget(event: Event): HTMLElement {
     if (open) {
       const html = [
         ['Path', t.savePath], ['Hash', t.hash], ['Added', date(t.addedAt)],
+        ...(t.tracker ? [['Tracker', t.tracker]] : []),
         ['Downloaded', bytes(t.downloaded)], ['Uploaded', bytes(t.uploaded)],
         ['Seeds / peers', `${t.seeds ?? 0} / ${t.peers ?? 0}`],
       ].map(([k, v]) => `<span>${k}: <b>${esc(v)}</b></span>`).join('') + (t.error ? `<span class="err">⚠ ${esc(t.error)}</span>` : '');

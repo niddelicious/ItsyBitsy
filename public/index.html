@@ -50,8 +50,10 @@
 
     <div class="toolbar">
       <label class="check-all"><input type="checkbox" id="selectAll" aria-label="Select all visible"></label>
-      <input id="search" type="search" placeholder="Search name, label, path…  ( / )" autocomplete="off">
+      <input id="search" type="search" placeholder="Search name, label, tracker, path…  ( / )" autocomplete="off">
       <select id="stateFilter" aria-label="State filter"></select>
+      <select id="labelFilter" class="facet" aria-label="Label filter" hidden></select>
+      <select id="trackerFilter" class="facet" aria-label="Tracker filter" hidden></select>
       <select id="sortBy" aria-label="Sort">
         <option value="addedAt">Added</option>
         <option value="name">Name</option>
@@ -62,6 +64,7 @@
         <option value="ratio">Ratio</option>
         <option value="eta">ETA</option>
         <option value="instance">Instance</option>
+        <option value="tracker">Tracker</option>
       </select>
       <button class="btn icon" id="sortDir" title="Sort direction" aria-label="Sort direction">↓</button>
     </div>

@@ -43,8 +43,8 @@ function listen(handler: http.RequestListener): Promise<MockServer> {
 export function transmission({ user = 'u', pass = 'p', legacy = false } = {}) {
   const SID = 'sid-' + Math.random().toString(36).slice(2);
   const torrents: TransmissionTorrent[] = [
-    { id: 1, hashString: 'a'.repeat(40), name: 'Ubuntu ISO', status: 4, percentDone: 0.5, sizeWhenDone: 1000, totalSize: 1000, downloadedEver: 500, uploadedEver: 10, rateDownload: 100, rateUpload: 5, eta: 5, uploadRatio: 0.02, peersSendingToUs: 3, peersGettingFromUs: 1, downloadDir: '/dl', addedDate: 1700000000, error: 0, errorString: '', labels: ['linux'], metadataPercentComplete: 1 },
-    { id: 2, hashString: 'b'.repeat(40), name: 'Debian ISO', status: 0, percentDone: 1, sizeWhenDone: 2000, totalSize: 2000, downloadedEver: 2000, uploadedEver: 4000, rateDownload: 0, rateUpload: 0, eta: -1, uploadRatio: 2, peersSendingToUs: 0, peersGettingFromUs: 0, downloadDir: '/dl', addedDate: 1700000100, error: 0, errorString: '', labels: [], metadataPercentComplete: 1 },
+    { id: 1, hashString: 'a'.repeat(40), name: 'Ubuntu ISO', status: 4, percentDone: 0.5, sizeWhenDone: 1000, totalSize: 1000, downloadedEver: 500, uploadedEver: 10, rateDownload: 100, rateUpload: 5, eta: 5, uploadRatio: 0.02, peersSendingToUs: 3, peersGettingFromUs: 1, downloadDir: '/dl', addedDate: 1700000000, error: 0, errorString: '', labels: ['linux'], metadataPercentComplete: 1, trackers: [{ announce: 'udp://tracker.opentrackr.org:1337/announce' }, { announce: 'https://torrent.ubuntu.com/announce' }] },
+    { id: 2, hashString: 'b'.repeat(40), name: 'Debian ISO', status: 0, percentDone: 1, sizeWhenDone: 2000, totalSize: 2000, downloadedEver: 2000, uploadedEver: 4000, rateDownload: 0, rateUpload: 0, eta: -1, uploadRatio: 2, peersSendingToUs: 0, peersGettingFromUs: 0, downloadDir: '/dl', addedDate: 1700000100, error: 0, errorString: '', labels: [], metadataPercentComplete: 1, trackers: [] },
   ];
   const calls: TransmissionCall[] = [];
   const removed: number[] = [];
@@ -91,8 +91,8 @@ export function qbittorrent({ user = 'admin', pass = 'pw', version = 'v5.0.2' } 
   const qremoved: string[] = [];
   const qcats = [{ name: 'movies', savePath: '/qdl/movies' }];
   const qtorrents = [
-    { hash: 'c'.repeat(40), name: 'Arch ISO', state: 'stalledUP', progress: 1, size: 900, total_size: 900, downloaded: 900, uploaded: 1800, dlspeed: 0, upspeed: 300, eta: 8640000, ratio: 2, num_seeds: 0, num_leechs: 4, save_path: '/q', added_on: 1700000200, category: 'linux', tags: '' },
-    { hash: 'd'.repeat(40), name: 'Fedora ISO', state: 'downloading', progress: 0.25, size: 4000, total_size: 4000, downloaded: 1000, uploaded: 0, dlspeed: 2000, upspeed: 0, eta: 120, ratio: 0, num_seeds: 9, num_leechs: 2, save_path: '/q', added_on: 1700000300, category: '', tags: '' },
+    { hash: 'c'.repeat(40), name: 'Arch ISO', state: 'stalledUP', progress: 1, size: 900, total_size: 900, downloaded: 900, uploaded: 1800, dlspeed: 0, upspeed: 300, eta: 8640000, ratio: 2, num_seeds: 0, num_leechs: 4, save_path: '/q', added_on: 1700000200, category: 'linux', tags: 'keep, 4k', tracker: 'https://tracker.archlinux.org:443/announce' },
+    { hash: 'd'.repeat(40), name: 'Fedora ISO', state: 'downloading', progress: 0.25, size: 4000, total_size: 4000, downloaded: 1000, uploaded: 0, dlspeed: 2000, upspeed: 0, eta: 120, ratio: 0, num_seeds: 9, num_leechs: 2, save_path: '/q', added_on: 1700000300, category: '', tags: '', tracker: 'http://torrent.fedoraproject.org:6969/announce' },
   ];
   let sid: string | null = null;
   return listen(async (req, res) => {
@@ -129,9 +129,9 @@ export function qbittorrent({ user = 'admin', pass = 'pw', version = 'v5.0.2' } 
         out.full_update = true;
         out.torrents = Object.fromEntries(qtorrents.map(({ hash, ...t }) => [hash, t]));
       } else {
-        // only the downloading torrent changed: send just its changed field
+        // only the downloading torrent changed: send just its changed fields (tracker '' = none working right now)
         const d = qtorrents.find((t) => t.state === 'downloading');
-        if (d) { d.progress = Math.min(1, d.progress + 0.05); out.torrents = { [d.hash]: { progress: d.progress } }; }
+        if (d) { d.progress = Math.min(1, d.progress + 0.05); out.torrents = { [d.hash]: { progress: d.progress, tracker: '' } }; }
         out.torrents_removed = qremoved.splice(0);
       }
       return json(out);
@@ -181,7 +181,7 @@ export function deluge({ pass = 'deluge', v1 = false } = {}) {
     if (method === 'label.set_torrent') return send(null);
     if (method === 'web.update_ui') return send({
       connected,
-      torrents: connected ? { ['e'.repeat(40)]: { name: 'Mint ISO', state: 'Seeding', progress: 100, total_wanted: 3000, total_done: 3000, total_uploaded: 300, download_payload_rate: 0, upload_payload_rate: 40, eta: 0, ratio: 0.1, num_seeds: 0, num_peers: 1, save_path: '/d', time_added: 1700000400.5, label: '', message: 'OK' } } : {},
+      torrents: connected ? { ['e'.repeat(40)]: { name: 'Mint ISO', state: 'Seeding', progress: 100, total_wanted: 3000, total_done: 3000, total_uploaded: 300, download_payload_rate: 0, upload_payload_rate: 40, eta: 0, ratio: 0.1, num_seeds: 0, num_peers: 1, save_path: '/d', time_added: 1700000400.5, label: '', message: 'OK', tracker_host: 'linuxmint.com' } } : {},
       stats: { download_rate: 0, upload_rate: 40 },
     });
     if (v1 && /_torrents$/.test(method)) return send(null, { message: 'Unknown method', code: 2 });

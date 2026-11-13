@@ -51,7 +51,10 @@ export interface Torrent {
   savePath: string;
   addedAt: number;
   error: string | null;
-  label: string;
+  /** qBittorrent category + tags, Transmission labels, Deluge label. */
+  labels: string[];
+  /** Host of the torrent's (first) tracker, shortened like Deluge does (e.g. "opentrackr.org"); '' if none. */
+  tracker: string;
 }
 
 export interface HubTorrent extends Torrent {

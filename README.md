@@ -141,7 +141,8 @@ ADMIN_GROUP=torrent-admins
 - **Connections** (admins): **⋯ → Connections** lets you add, edit, test, reorder (which sets the tab order) and delete connections. Deleting a connection never touches the torrents in the client itself.
 - **Tabs**: **All** merges every instance into one list. Each instance also has its own tab, showing its version, latency, default folder and free space. Use **⚙** on the All tab to choose which instances appear in All. Hidden instances keep their own tab and their tab name is struck through. Keys `1`–`9` switch tabs and `0` returns to All. A tab can be bookmarked (`#tab=<id>`).
 - **Select** torrents (shift-click selects a range) and use Start / Stop / Recheck / Announce / Remove. Remove can optionally delete the data.
-- Click a row to see its path, hash, peers and error.
+- **Filter** by state, **label** and **tracker**. Each dropdown counts the torrents in the current tab, and the label and tracker filters only appear when something has a label or tracker. Labels are qBittorrent categories and tags, Transmission labels and the Deluge label. The tracker is the torrent's first tracker, shortened to its domain (`udp://tracker.opentrackr.org:1337/announce` → `opentrackr.org`). qBittorrent only reports a working tracker, so a torrent whose trackers are all down keeps the last one seen. The search box also matches labels and trackers.
+- Click a row to see its path, hash, tracker, peers and error.
 - **Add**: paste magnets, URLs or info-hashes (one per line) and/or choose or drop `.torrent` files. Then tick the target instances. Each ticked instance gets its own:
   - **download folder**: suggestions are your `paths`, the client's default, qBittorrent category folders, and the folders existing torrents use. Free space is shown per instance.
   - **category / label**: a qBittorrent category, a Deluge label (needs the Label plugin) or a Transmission label (4.0+). Existing values are suggested. A new name is created automatically.
@@ -167,7 +168,7 @@ ADMIN_GROUP=torrent-admins
 ```sh
 npm ci
 npm run typecheck
-DATA_DIR=./data AUTH_MODE=none npm start
+DATA_DIR=./data AUTH_MODE=none HUB_SECRET_KEY=dev-key-0123456789abcdefghijklmnopqrstuvwxyz npm start   # npm start doesn't read .env
 npm test        # integration tests (fake Transmission/qBittorrent/Deluge) + auth tests (fake Authentik)
 npm run theme   # regenerate the colour theme in public/style.css from the logo colours
 ```

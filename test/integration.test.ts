@@ -110,13 +110,22 @@ test('aggregates all instances', async () => {
   const t = json.torrents.find((x) => x.id === `tr1:${'a'.repeat(40)}`);
   assert.ok(t);
   assert.equal(t.state, 'downloading');
-  assert.equal(t.label, 'linux');
+  assert.deepEqual(t.labels, ['linux']);
+  assert.equal(t.tracker, 'opentrackr.org', 'first Transmission tracker, shortened');
+  const debian = present(json.torrents.find((x) => x.id === `tr1:${'b'.repeat(40)}`));
+  assert.deepEqual(debian.labels, []);
+  assert.equal(debian.tracker, '');
+  const arch = present(json.torrents.find((x) => x.instance === 'qb' && x.name === 'Arch ISO'));
+  assert.deepEqual(arch.labels, ['linux', 'keep', '4k'], 'qBittorrent category + tags');
+  assert.equal(arch.tracker, 'archlinux.org');
   assert.equal(present(json.torrents.find((x) => x.id === `tr2:${'b'.repeat(40)}`)).state, 'completed');
   assert.equal(present(json.torrents.find((x) => x.instance === 'qb' && x.name === 'Arch ISO')).eta, -1);
   const d = json.torrents.find((x) => x.instance === 'dl');
   assert.ok(d);
   assert.equal(d.progress, 1);
   assert.equal(d.state, 'seeding');
+  assert.deepEqual(d.labels, []);
+  assert.equal(d.tracker, 'linuxmint.com');
   assert.equal(byId.qb.dlSpeed, 2000);
   assert.equal(byId.dl.ulSpeed, 40);
 });
@@ -145,6 +154,7 @@ test('changes-only: second poll returns only changed torrents', async () => {
   assert.ok(fedora);
   assert.equal(fedora.name, 'Fedora ISO');
   assert.ok(fedora.progress > 0.25);
+  assert.equal(fedora.tracker, 'fedoraproject.org', 'keeps the last known tracker while none is working');
   cursor = second.json.cursor;
   // Bogus/old cursor -> full list
   assert.equal((await call('/api/state?since=deadbeef.3')).json.full, true);

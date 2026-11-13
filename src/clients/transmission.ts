@@ -1,4 +1,5 @@
 import { request, basicAuth } from './http';
+import { trackerHost } from './tracker';
 import type { Action, ActionOptions, AddItem, AddOptions, ClientMeta, ClientState, RuntimeConnection, Torrent, TorrentClient, TorrentState } from '../types';
 import type { TransmissionAddArgs, TransmissionResponses, TransmissionTorrent } from './types';
 
@@ -7,7 +8,7 @@ const FIELDS = [
   'downloadedEver', 'uploadedEver', 'rateDownload', 'rateUpload', 'eta',
   'uploadRatio', 'peersSendingToUs', 'peersGettingFromUs', 'peersConnected',
   'downloadDir', 'addedDate', 'error', 'errorString', 'labels',
-  'metadataPercentComplete',
+  'metadataPercentComplete', 'trackers',
 ];
 
 // Transmission status codes: 0 stopped, 1 check-wait, 2 check, 3 dl-wait, 4 dl, 5 seed-wait, 6 seed
@@ -205,7 +206,8 @@ function normalize(t: TransmissionTorrent): Torrent {
     savePath: t.downloadDir,
     addedAt: t.addedDate,
     error: t.error ? t.errorString : null,
-    label: (t.labels || []).join(', '),
+    labels: t.labels || [],
+    tracker: trackerHost(t.trackers?.[0]?.announce),
   };
 }
 
@@ -225,5 +227,7 @@ function isTorrent(value: unknown): value is TransmissionTorrent {
   return strings.every((k) => typeof row[k] === 'string') &&
     numbers.every((k) => typeof row[k] === 'number') &&
     (row.metadataPercentComplete === undefined || typeof row.metadataPercentComplete === 'number') &&
-    (row.labels === undefined || (Array.isArray(row.labels) && row.labels.every((label: unknown) => typeof label === 'string')));
+    (row.labels === undefined || (Array.isArray(row.labels) && row.labels.every((label: unknown) => typeof label === 'string'))) &&
+    (row.trackers === undefined || (Array.isArray(row.trackers) && row.trackers.every((tr: unknown) =>
+      !!tr && typeof tr === 'object' && typeof (tr as Record<string, unknown>).announce === 'string')));
 }
