@@ -8,6 +8,8 @@ export interface Connection {
   username?: string;
   password?: string | null;
   color?: string;
+  /** Tab group: connections with the same group share one tab, named after the group. */
+  group?: string;
   paths?: string[];
   rpcPath?: string;
   daemonHost?: string;
@@ -75,6 +77,7 @@ export interface InstanceState {
   name: string;
   type: ClientType;
   color: string | null;
+  group: string | null;
   online: boolean;
   error: string | null;
   latencyMs: number;

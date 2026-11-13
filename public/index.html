@@ -194,6 +194,10 @@
         <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password"></label>
       </div>
       <label class="inline" id="clearPwRow" hidden><input type="checkbox" name="clearPassword"> Remove the saved password</label>
+      <label class="field"><span>Tab group <small>(optional – connections with the same group also share a tab)</small></span>
+        <input name="group" type="text" maxlength="40" list="groupSuggestions" placeholder="e.g. Books" autocomplete="off">
+        <datalist id="groupSuggestions"></datalist>
+      </label>
       <details>
         <summary>Advanced</summary>
         <div class="adv">

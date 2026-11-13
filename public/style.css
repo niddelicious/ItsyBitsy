@@ -193,6 +193,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .tabinfo { padding: 8px 14px 0; color: var(--muted); font-size: 12.5px; display: flex; gap: 6px 16px; flex-wrap: wrap; }
 .tabinfo b { color: var(--text); font-weight: 500; }
 .tabinfo .err { color: var(--bad); }
+.tabinfo .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
 body.single .row .badge { display: none; }
 
 /* ---------- toolbar ---------- */

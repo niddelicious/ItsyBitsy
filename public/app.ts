@@ -45,6 +45,7 @@ interface ConnectionFields {
   password: HTMLInputElement;
   clearPassword: HTMLInputElement;
   color: HTMLInputElement;
+  group: HTMLInputElement;
   timeoutMs: HTMLInputElement;
   rpcPath: HTMLInputElement;
   fullSyncMs: HTMLInputElement;
@@ -107,7 +108,7 @@ function eventTarget(event: Event): HTMLElement {
     tracker: store.get<string>('tracker', ''), // '' = any, NONE = no tracker
     sortBy: store.get<keyof HubTorrent>('sortBy', 'addedAt'),
     sortDir: store.get<string>('sortDir', 'desc'),
-    tab: (location.hash.match(/^#tab=([\w-]+)/) || [])[1] || store.get('tab', 'all'),
+    tab: (location.hash.match(/^#tab=([\w~-]+)/) || [])[1] || store.get('tab', 'all'),
     excluded: new Set(store.get<string[]>('excluded', [])), // instances hidden from the merged "All" tab
     selected: new Set<string>(),
     open: new Set<string>(),
@@ -121,8 +122,40 @@ function eventTarget(event: Event): HTMLElement {
   const rows = new Map<string, TorrentRow>();
   const metaCache = new Map<string, { at: number; data: HubMeta | null }>(); // instanceId -> { at, data }
 
+  // ---------- tabs model ----------
+  /**
+   * Tabs: All, then one tab per group (connections sharing a "Tab group"), then one per instance.
+   * Group tabs aggregate their members; the members keep their own tabs too.
+   */
+  interface View { id: string; kind: 'all' | 'group' | 'inst'; name: string; members: HubState['instances'] }
+  const groupId = (name: string) => '~' + name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  function views(): View[] {
+    const groups = new Map<string, View>();
+    for (const inst of data.instances) {
+      if (!inst.group) continue;
+      const id = groupId(inst.group);
+      if (!groups.has(id)) groups.set(id, { id, kind: 'group', name: inst.group, members: [] });
+      groups.get(id)!.members.push(inst);
+    }
+    return [
+      { id: 'all', kind: 'all', name: 'All', members: data.instances.filter((i) => !ui.excluded.has(i.id)) },
+      ...groups.values(),
+      ...data.instances.map((i): View => ({ id: i.id, kind: 'inst', name: i.name, members: [i] })),
+    ];
+  }
+  let current: View = { id: 'all', kind: 'all', name: 'All', members: [] };
+  let shown = new Set<string>();
+  /** Recompute the current tab and which instances it shows; call after data, tab or "Show in All" changes. */
+  function syncView() {
+    const all = views();
+    const found = all.find((v) => v.id === ui.tab);
+    if (!found && data.instances.length) ui.tab = 'all'; // tab's instance or group is gone
+    current = found || all[0];
+    shown = new Set(current.members.map((m) => m.id));
+    return all;
+  }
   /** Which instances the current tab shows. */
-  const inView = (id: string) => (ui.tab === 'all' ? !ui.excluded.has(id) : id === ui.tab);
+  const inView = (id: string) => shown.has(id);
 
   // ---------- formatting ----------
   const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -255,9 +288,9 @@ function eventTarget(event: Event): HTMLElement {
   function render(listChanged = true) {
     colors = {};
     data.instances.forEach((inst, i) => { colors[inst.id] = inst.color || PALETTE[i % PALETTE.length]; });
-    if (ui.tab !== 'all' && data.instances.length && !data.instances.some((i) => i.id === ui.tab)) ui.tab = 'all';
+    const all = syncView();
     renderTotals();
-    renderTabs();
+    renderTabs(all);
     renderTabInfo();
     if (listChanged) {
       renderStateFilter();
@@ -283,9 +316,9 @@ function eventTarget(event: Event): HTMLElement {
   }
 
   // ---------- tabs ----------
-  function tabEl(id: string) {
+  function tabEl(id: string, kind: View['kind']) {
     const tab = document.createElement('button');
-    tab.className = 'tab' + (id === 'all' ? ' all' : '');
+    tab.className = `tab ${kind}`;
     tab.dataset.id = id;
     tab.setAttribute('role', 'tab');
     tab.innerHTML = '<span class="dot"></span><span class="title"><span class="n"></span><small class="t"></small></span><span class="sub"></span>';
@@ -301,14 +334,15 @@ function eventTarget(event: Event): HTMLElement {
     return tab;
   }
 
-  function renderTabs() {
+  function renderTabs(all: View[]) {
     const nav = $('#tabs');
-    const existing = new Map($$('.tab', nav).map((t) => [t.dataset.id, t]));
-    const ids = ['all', ...data.instances.map((i) => i.id)];
-    ids.forEach((id, idx) => {
-      let tab = existing.get(id);
-      if (!tab) tab = tabEl(id);
-      existing.delete(id);
+    const existing = new Map($$('.tab', nav).map((t) => [`${t.dataset.kind}:${t.dataset.id}`, t]));
+    all.forEach((view, idx) => {
+      const { id, kind } = view;
+      const key = `${kind}:${id}`;
+      let tab = existing.get(key);
+      if (!tab) { tab = tabEl(id, kind); tab.dataset.kind = kind; }
+      existing.delete(key);
       if (nav.children[idx] !== tab) nav.insertBefore(tab, nav.children[idx] || null);
       tab.classList.toggle('active', ui.tab === id);
       tab.setAttribute('aria-selected', String(ui.tab === id));
@@ -319,6 +353,25 @@ function eventTarget(event: Event): HTMLElement {
         $('.n', tab).textContent = 'All';
         $('.t', tab).textContent = ui.excluded.size ? `${inc.length}/${data.instances.length}` : '';
         $('.sub', tab).textContent = `↓ ${bytes(dl)}/s  ↑ ${bytes(ul)}/s · ${n}`;
+        return;
+      }
+      if (kind === 'group') {
+        const ms = view.members;
+        const online = ms.filter((m) => m.online);
+        let dl = 0, ul = 0, n = 0;
+        online.forEach((m) => { dl += m.dlSpeed; ul += m.ulSpeed; n += m.count; });
+        const cs = ms.map((m) => colors[m.id]);
+        tab.style.setProperty('--c', cs[0]);
+        $('.dot', tab).style.background = cs.length > 1 ? `conic-gradient(${[...cs, cs[0]].join(', ')})` : cs[0];
+        tab.classList.toggle('offline', !online.length);
+        tab.classList.toggle('excluded', ms.every((m) => ui.excluded.has(m.id)));
+        $('.n', tab).textContent = view.name;
+        $('.t', tab).textContent = `${ms.length} client${ms.length === 1 ? '' : 's'}`;
+        const off = ms.length - online.length;
+        $('.sub', tab).textContent = online.length
+          ? `↓ ${bytes(dl)}/s  ↑ ${bytes(ul)}/s · ${n}${off ? ` · ${off} offline` : ''}`
+          : 'offline';
+        tab.title = `${view.name}: ${ms.map((m) => m.name).join(', ')}`;
         return;
       }
       const inst = data.instances.find((i) => i.id === id)!;
@@ -339,8 +392,8 @@ function eventTarget(event: Event): HTMLElement {
     ui.selected.clear();
     store.set('tab', id);
     history.replaceState(null, '', id === 'all' ? location.pathname : `#tab=${id}`);
-    $('#tabs .tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     render();
+    $('#tabs .tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }
 
   function toggleMergePop() {
@@ -381,20 +434,51 @@ function eventTarget(event: Event): HTMLElement {
     return m;
   }
 
-  let loadingTabInfo = false;
+  const loadingTabInfo = new Set<string>();
+  /** Default folder / free space for an instance, refreshed about once a minute while its tab is open. */
+  function tabMeta(inst: HubState['instances'][number]) {
+    const cached = metaCache.get(inst.id);
+    if (inst.online && (!cached || Date.now() - cached.at > 60000) && !loadingTabInfo.has(inst.id)) {
+      loadingTabInfo.add(inst.id);
+      loadMeta(inst.id).catch(() => metaCache.set(inst.id, { at: Date.now(), data: null }))
+        .finally(() => { loadingTabInfo.delete(inst.id); renderTabInfo(); });
+    }
+    return cached && cached.data;
+  }
+
   function renderTabInfo() {
     const box = $('#tabInfo');
-    document.body.classList.toggle('single', ui.tab !== 'all');
-    if (ui.tab === 'all') { box.hidden = true; return; }
-    const inst = data.instances.find((i) => i.id === ui.tab);
-    if (!inst) { box.hidden = true; return; }
+    document.body.classList.toggle('single', current.kind === 'inst'); // one instance: hide the row badges
+    if (current.kind === 'all' || !current.members.length) { box.hidden = true; return; }
     box.hidden = false;
-    const cached = metaCache.get(inst.id);
-    const m = cached && cached.data;
-    if (inst.online && (!cached || Date.now() - cached.at > 60000) && !loadingTabInfo) {
-      loadingTabInfo = true; // refresh default folder / free space about once a minute
-      loadMeta(inst.id).catch(() => metaCache.set(inst.id, { at: Date.now(), data: null })).finally(() => { loadingTabInfo = false; renderTabInfo(); });
+    if (current.kind === 'group') {
+      // One entry per member: colour, name, latency, free space (or why it's offline).
+      // Built with DOM calls: the CSP forbids inline style attributes, and the swatch colour is per instance.
+      const items = current.members.map((inst) => {
+        const m = tabMeta(inst);
+        const text = inst.online
+          ? `<b>${esc(inst.name)}</b> ${inst.latencyMs} ms${m && m.freeSpace != null ? ` · <b>${bytes(m.freeSpace)}</b> free` : ''}`
+          : `${esc(inst.name)} offline: ${esc(inst.error)}`;
+        return { inst, text };
+      });
+      const sig = items.map(({ inst, text }) => `${colors[inst.id]}|${inst.online}|${text}`).join('\n');
+      if (box.dataset.html !== sig) {
+        box.dataset.html = sig;
+        box.replaceChildren(...items.map(({ inst, text }) => {
+          const span = document.createElement('span');
+          if (!inst.online) span.className = 'err';
+          const sw = document.createElement('i');
+          sw.className = 'sw';
+          sw.style.background = colors[inst.id];
+          span.append(sw);
+          span.insertAdjacentHTML('beforeend', text);
+          return span;
+        }));
+      }
+      return;
     }
+    const inst = current.members[0];
+    const m = tabMeta(inst);
     const parts = inst.online
       ? [
         `<span><b>${esc(inst.type)}</b> ${esc(inst.version || '')}</span>`,
@@ -596,11 +680,11 @@ function eventTarget(event: Event): HTMLElement {
     empty.hidden = visible.length > 0;
     $('#emptyConn').hidden = !(data.instances.length === 0 && session.admin);
     if (!visible.length) {
-      const inst = data.instances.find((i) => i.id === ui.tab);
+      const allOffline = current.kind !== 'all' && current.members.length > 0 && current.members.every((m) => !m.online);
       const inTab = data.torrents.filter((t) => inView(t.instance)).length;
       $('#emptyText').textContent = data.instances.length === 0
         ? (session.admin ? 'No connections yet.' : 'No connections yet – ask an admin to add some.')
-        : inst && !inst.online ? `${inst.name} is offline.`
+        : allOffline ? `${current.name} is offline.`
           : ui.tab === 'all' && ui.excluded.size === data.instances.length ? 'All instances are hidden from this tab – use ⚙ to include some.'
             : inTab === 0 ? 'No torrents yet. Tap “＋ Add” to add some.' : 'Nothing matches the current filters.';
     }
@@ -713,8 +797,15 @@ function eventTarget(event: Event): HTMLElement {
     $('#addResults').innerHTML = '';
     if (magnets) $('#magnets').value = ($('#magnets').value ? $('#magnets').value.trim() + '\n' : '') + magnets;
     addFiles(files);
-    // From an instance tab, default to sending there; from All, use the last selection.
-    if (ui.tab !== 'all') targets = new Set([ui.tab]);
+    // From an instance tab, default to sending there. From a group tab, use the last selection within the
+    // group (or its first online member); from All, the last selection.
+    if (current.kind === 'inst') targets = new Set([current.id]);
+    else if (current.kind === 'group') {
+      const members = current.members.map((m) => m.id);
+      const saved = store.get<string[]>('targets', []).filter((id) => members.includes(id));
+      const first = current.members.find((m) => m.online) || current.members[0];
+      targets = new Set(saved.length ? saved : first ? [first.id] : []);
+    }
     renderTargets();
     if (!addDlg.open) addDlg.showModal();
     // Fetch folders/categories/capabilities for every instance in the background.
@@ -748,7 +839,7 @@ function eventTarget(event: Event): HTMLElement {
       cb.addEventListener('change', () => {
         cb.checked ? targets.add(inst.id) : targets.delete(inst.id);
         card.classList.toggle('on', cb.checked);
-        if (ui.tab === 'all') store.set('targets', [...targets]);
+        if (current.kind !== 'inst') store.set('targets', [...targets]);
         updateOptionHints();
       });
       const path = $('.path', card);
@@ -961,7 +1052,7 @@ function eventTarget(event: Event): HTMLElement {
     else if (e.key === 'a' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openAdd(); }
     else if (e.key === 'Escape') { ui.selected.clear(); renderList(); }
     else if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const id = e.key === '0' ? 'all' : (data.instances[Number(e.key) - 1] || {}).id;
+      const id = e.key === '0' ? 'all' : (views().slice(1)[Number(e.key) - 1] || {}).id; // groups, then instances
       if (id) switchTab(id);
     }
   });
@@ -995,7 +1086,7 @@ function eventTarget(event: Event): HTMLElement {
       row.style.setProperty('--c', colors[c.id] || c.color || PALETTE[i % PALETTE.length]);
       const status = !live ? '' : live.online ? `<span class="good">● online</span> · ` : `<span class="bad">● ${esc(live.error)}</span> · `;
       row.innerHTML = `<div class="t">${esc(c.name)}<small>${esc(c.type)}</small></div>
-        <div class="u">${status}${esc(c.url)}${c.username ? ` · ${esc(c.username)}` : ''}${c.hasPassword ? ' · 🔒' : ''}</div>
+        <div class="u">${status}${esc(c.url)}${c.username ? ` · ${esc(c.username)}` : ''}${c.hasPassword ? ' · 🔒' : ''}${c.group ? ` · tab group <b>${esc(c.group)}</b>` : ''}</div>
         <div class="acts">
           <button class="btn" data-a="up" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
           <button class="btn" data-a="down" title="Move down" ${i === connections.length - 1 ? 'disabled' : ''}>↓</button>
@@ -1049,11 +1140,13 @@ function eventTarget(event: Event): HTMLElement {
     $('#clearPwRow').hidden = !(conn && conn.hasPassword);
     field("password").placeholder = conn && conn.hasPassword ? 'Saved – leave empty to keep' : '';
     if (conn) {
-      for (const k of ['type', 'name', 'url', 'username', 'color', 'timeoutMs', 'rpcPath', 'fullSyncMs', 'daemonHost'] as const) {
+      for (const k of ['type', 'name', 'url', 'username', 'color', 'group', 'timeoutMs', 'rpcPath', 'fullSyncMs', 'daemonHost'] as const) {
         field(k).value = String(conn[k] ?? '');
       }
       field("paths").value = (conn.paths || []).join('\n');
     }
+    const groups = [...new Set(connections.map((c) => c.group).filter((g): g is string => !!g))].sort();
+    $('#groupSuggestions').replaceChildren(...groups.map((g) => new Option(g, g)));
     form.querySelector('details')!.open = !!(conn && (conn.color || conn.paths?.length || conn.rpcPath || conn.daemonHost || conn.timeoutMs || conn.fullSyncMs));
     applyTypeUi();
     $('#connEdit').showModal();
@@ -1067,6 +1160,7 @@ function eventTarget(event: Event): HTMLElement {
       url: fval('url'),
       username: field("type").value === 'deluge' ? '' : fval('username'),
       color: fval('color'),
+      group: fval('group'),
       paths: field("paths").value.split('\n').map((x) => x.trim()).filter(Boolean),
       timeoutMs: fval('timeoutMs'),
     };

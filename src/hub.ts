@@ -117,7 +117,7 @@ export class Hub {
       const { cfg } = this.instances[idx];
       const d = r.data;
       instances.push({
-        id: cfg.id, name: cfg.name, type: cfg.type, color: cfg.color || null,
+        id: cfg.id, name: cfg.name, type: cfg.type, color: cfg.color || null, group: cfg.group || null,
         online: !r.error, error: r.error, latencyMs: r.ms,
         version: d && d.version, dlSpeed: d ? d.dlSpeed : 0, ulSpeed: d ? d.ulSpeed : 0,
         count: d ? d.torrents.length : 0, fetched: d ? d.fetched : 0,

@@ -149,6 +149,7 @@ export class Store {
       if (c && !/^#[0-9a-f]{3,8}$/i.test(c)) throw err('color must be a hex colour like #ff7eb6');
       out.color = c || undefined;
     }
+    if (input.group !== undefined) out.group = str(input.group, 40).replace(/\s+/g, ' ') || undefined;
     if (input.paths !== undefined) {
       const list = Array.isArray(input.paths) ? input.paths : String(input.paths || '').split(/\n|,/);
       out.paths = list.map((p) => str(p)).filter(Boolean).slice(0, 50);

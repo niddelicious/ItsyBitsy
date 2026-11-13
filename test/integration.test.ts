@@ -311,6 +311,14 @@ test('connections CRUD', async () => {
   const upd = await call('/api/connections/tr-one', { name: 'Renamed', password: '' }, 'PUT');
   assert.equal(upd.json.name, 'Renamed');
   assert.equal(upd.json.hasPassword, true);
+
+  // tab group: trimmed, whitespace collapsed, reported in /api/state, empty clears it
+  const grouped = await call('/api/connections/tr-one', { group: '  Audio   books ' }, 'PUT');
+  assert.equal(grouped.json.group, 'Audio books');
+  st = (await call('/api/state')).json;
+  assert.equal(present(st.instances.find((i) => i.id === 'tr-one')).group, 'Audio books');
+  assert.equal(present(st.instances.find((i) => i.id === 'tr1')).group, null);
+  assert.equal((await call('/api/connections/tr-one', { group: '' }, 'PUT')).json.group, undefined);
   st = (await call('/api/state')).json;
   assert.ok(present(st.instances.find((i) => i.id === 'tr-one')).online, 'still authenticates with kept password');
 
