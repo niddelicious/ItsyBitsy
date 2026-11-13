@@ -13,8 +13,33 @@
 <body>
   <!-- Login -->
   <section id="login" class="login" hidden>
+    <!-- Backdrop: a tilted, repeating pattern of the logo's spider in a shade just off the background
+         (colours come from style.css). Each tile holds two spiders, offset diagonally. -->
+    <svg class="login-spiders" aria-hidden="true" focusable="false">
+      <defs>
+        <g id="spider">
+          <g id="spiderLegs">
+            <path d="M385 220 330 345q-12 28 12 48l113 77"/>
+            <path d="M255 290 250 370q-4 55 50 75l85 30"/>
+            <path d="M215 675 240 565q8-38 50-42l65-4"/>
+            <path d="M345 790 295 645q-8-25 12-42l48-40"/>
+          </g>
+          <use href="#spiderLegs" transform="matrix(-1 0 0 1 1024 0)"/>
+          <circle class="body" cx="512" cy="590" r="160"/>
+          <circle class="body" cx="512" cy="405" r="132" stroke="none"/>
+          <path d="M512 318v308M452 566l60 60 60-60M452 640l60 60 60-60"/>
+          <circle cx="512" cy="405" r="92"/>
+        </g>
+        <!-- 1024-unit spider scaled to 0.1 (≈60 px); centred at (75,75) and (225,225) in a 300 px tile. -->
+        <pattern id="spiderTile" width="300" height="300" patternUnits="userSpaceOnUse" patternTransform="rotate(20)">
+          <use href="#spider" transform="translate(23.8 24.5) scale(.1)"/>
+          <use href="#spider" transform="translate(173.8 174.5) scale(.1)"/>
+        </pattern>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#spiderTile)" stroke="none"/>
+    </svg>
     <form id="loginForm" class="login-card">
-      <img src="icon.svg" alt="" width="48" height="48">
+      <img src="icon.svg" alt="" width="144" height="144">
       <h1>ItsyBitsy</h1>
       <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" required>
       <button class="btn primary" type="submit" id="loginSubmit">Sign in</button>
@@ -26,7 +51,7 @@
   <!-- App -->
   <div id="app" hidden>
     <header class="topbar">
-      <div class="brand"><img src="icon.svg" alt="" width="24" height="24"><span>ItsyBitsy</span></div>
+      <div class="brand"><img src="icon.svg" alt="" width="32" height="32"><span>ItsyBitsy</span></div>
       <div class="totals" id="totals"></div>
       <div class="top-actions">
         <button class="btn primary" id="addBtn" title="Add torrents (A)">＋ Add</button>
