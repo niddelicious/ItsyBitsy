@@ -17,6 +17,10 @@ The hub only moves what changed, on both sides:
 - **Hub → browser.** Every torrent has a revision number. The browser sends its cursor, gets back only the torrents that changed plus a list of removed ids, and updates just those rows. A hub restart, or a browser that has been away longer than 10 minutes, gets a full list.
 - A tab that's hidden stops polling. If no browser is open, the hub doesn't poll the clients at all.
 
+## Caching of the UI files
+
+The page links its script, stylesheet, icon and manifest with a version stamp, e.g. `style.css?v=1.1.2-bde2696d85`: the package version plus a hash of the file. A new release, or any changed file, gets new URLs, so a browser, home-screen app or proxy can't show a new page with an old stylesheet. Stamped files are cached for a year; the page itself is `no-cache` and every file has an ETag, so checking for updates costs a 304. When adding a script, stylesheet or other asset to `index.html`, add its name to `STAMPED` in `src/server.ts`.
+
 ## Setup
 
 ```sh

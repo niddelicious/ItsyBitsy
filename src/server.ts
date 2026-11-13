@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse, type OutgoingHttpHeaders } from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -61,23 +62,72 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
 }
 
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.png': 'image/png', '.ico': 'image/x-icon' };
-const staticCache = new Map<string, { body: Buffer; type: string }>();
-function serveStatic(req: IncomingMessage, res: ServerResponse, urlPath: string) {
-  let p = decodeURIComponent(urlPath);
-  if (p === '/' || p === '') p = '/index.html';
+/**
+ * Static files. Pages (index.html, manifest.json) link their scripts, styles and icons with a version
+ * stamp, `style.css?v=<package version>-<content hash>`, so a release or any changed file gets new URLs and
+ * no browser, home-screen app or proxy can pair a new page with an old stylesheet. Stamped requests are cached
+ * for a year (`immutable`); everything else is `no-cache` with an ETag, so revalidating costs a 304.
+ */
+const STAMPED = ['style.css', 'app.js', 'icon.svg', 'manifest.json'];
+const PAGES = new Set(['/index.html', '/manifest.json']);
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'";
+const staticCache = new Map<string, { body: Buffer; type: string; etag: string; version: string }>();
+
+function resolveStatic(p: string) {
   const dir = p === '/app.js' || p === '/app.js.map' ? PUBLIC_DIR : STATIC_DIR;
   const file = path.normalize(path.join(dir, p));
-  if (!file.startsWith(dir + path.sep) || path.extname(file) === '.ts') return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' });
-  let entry = staticCache.get(file);
-  if (!entry) {
-    try { entry = { body: fs.readFileSync(file), type: MIME[path.extname(file)] || 'application/octet-stream' }; } catch { return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' }); }
-    if (process.env.NODE_ENV === 'production') staticCache.set(file, entry);
-  }
-  send(req, res, 200, entry.body, {
+  if (!file.startsWith(dir + path.sep) || path.extname(file) === '.ts') return null;
+  return file;
+}
+const hashOf = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 10);
+
+/** `?v=` value for an asset: package version plus a hash of its current content. */
+function assetVersion(name: string): string {
+  const file = resolveStatic('/' + name);
+  try { return `${VERSION}-${hashOf(fs.readFileSync(file!))}`; } catch { return VERSION; }
+}
+
+/** Append `?v=…` to every href/src (HTML) or "src" (manifest) that names a stamped asset. */
+function stampAssets(text: string): string {
+  const versions = new Map(STAMPED.map((n) => [n, assetVersion(n)]));
+  return text.replace(/((?:href|src)="|"src":\s*")(\.?\/?)([\w.-]+)"/g, (m, pre: string, dot: string, name: string) =>
+    versions.has(name) ? `${pre}${dot}${name}?v=${versions.get(name)}"` : m);
+}
+
+function loadStatic(p: string) {
+  const cached = staticCache.get(p);
+  if (cached) return cached;
+  const file = resolveStatic(p);
+  if (!file) return null;
+  let raw: Buffer;
+  try { raw = fs.readFileSync(file); } catch { return null; }
+  const body = PAGES.has(p) ? Buffer.from(stampAssets(raw.toString('utf8'))) : raw;
+  const entry = {
+    body, type: MIME[path.extname(file)] || 'application/octet-stream', etag: `"${hashOf(body)}"`,
+    version: `${VERSION}-${hashOf(raw)}`, // same value assetVersion() puts in the links
+  };
+  if (process.env.NODE_ENV === 'production') staticCache.set(p, entry); // in development, edits show up on reload
+  return entry;
+}
+
+function serveStatic(req: IncomingMessage, res: ServerResponse, url: URL) {
+  let p = decodeURIComponent(url.pathname);
+  if (p === '/' || p === '') p = '/index.html';
+  const entry = loadStatic(p);
+  if (!entry) return send(req, res, 404, 'not found', { 'Content-Type': 'text/plain' });
+  // Long-cache only a current stamp: an old page asking for ?v=<old> gets today's file, but not for a year.
+  const stamped = p !== '/index.html' && url.searchParams.get('v') === entry.version;
+  const headers = {
     'Content-Type': entry.type,
-    'Cache-Control': 'no-cache',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'",
-  });
+    'Cache-Control': stamped ? 'public, max-age=31536000, immutable' : 'no-cache',
+    ETag: entry.etag,
+    'Content-Security-Policy': CSP,
+  };
+  if (req.headers['if-none-match'] === entry.etag) {
+    res.writeHead(304, { ETag: entry.etag, 'Cache-Control': headers['Cache-Control'] });
+    return res.end();
+  }
+  send(req, res, 200, entry.body, headers);
 }
 
 // ---------- routes ----------
@@ -211,7 +261,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(req, res, 405, { error: 'method not allowed' });
-    return serveStatic(req, res, url.pathname);
+    return serveStatic(req, res, url);
   } catch (e) {
     const error = errorDetails(e);
     if (!error.status || error.status >= 500) console.error(`[${req.method} ${url.pathname}]`, e);

@@ -328,6 +328,40 @@ test('connections CRUD', async () => {
   assert.equal((await call('/api/connections/tr-one', undefined, 'DELETE')).status, 404);
 });
 
+test('scripts, styles and icons are linked with a version stamp', async () => {
+  const version = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')).version;
+  const page = await fetch(base + '/');
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const html = await page.text();
+  const stamp = (name: string, text = html) => {
+    const m = new RegExp(`(?:href|src)="(${name.replace('.', '\\.')}\\?v=([^"]+))"`).exec(text);
+    assert.ok(m, `${name} is stamped`);
+    assert.ok(m[2].startsWith(version + '-'), `${name} stamp starts with the version: ${m[2]}`);
+    return m[1];
+  };
+  const css = stamp('style.css'), js = stamp('app.js');
+  stamp('icon.svg'); stamp('manifest.json');
+  assert.doesNotMatch(html, /(?:href|src)="(?:style\.css|app\.js|icon\.svg)"/, 'no unstamped asset links left');
+
+  // Current stamp -> cached for a year; unstamped or stale stamp -> revalidate every time.
+  const fresh = await fetch(`${base}/${css}`);
+  assert.equal(fresh.status, 200);
+  assert.match(present(fresh.headers.get('cache-control')), /max-age=31536000.*immutable/);
+  assert.match(present((await fetch(`${base}/${js}`)).headers.get('cache-control')), /immutable/);
+  assert.equal((await fetch(`${base}/style.css?v=0.0.1-old`)).headers.get('cache-control'), 'no-cache');
+  const plain = await fetch(`${base}/style.css`);
+  assert.equal(plain.headers.get('cache-control'), 'no-cache');
+
+  // ETag revalidation.
+  const etag = present(plain.headers.get('etag'));
+  const again = await fetch(`${base}/style.css`, { headers: { 'If-None-Match': etag } });
+  assert.equal(again.status, 304);
+
+  // The manifest's icon is stamped too.
+  const manifest = await (await fetch(base + '/manifest.json')).json() as { icons: { src: string }[] };
+  assert.match(manifest.icons[0].src, new RegExp(`^icon\\.svg\\?v=${version.replace(/\./g, '\\.')}-`));
+});
+
 test('serves the UI', async () => {
   const res = await fetch(base + '/');
   assert.equal(res.status, 200);
