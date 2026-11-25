@@ -202,11 +202,41 @@ body.single .row .badge { display: none; }
 .toolbar select.facet { max-width: 200px; text-overflow: ellipsis; }
 .check-all { display: flex; padding: 0 4px; }
 input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+/* Round selectors for torrent rows (tinted with the row's connection colour) and "select all".
+   Still native checkboxes, so keyboard, focus, aria and indeterminate work as before. */
+.row > input[type=checkbox], #selectAll {
+  --c2: color-mix(in srgb, var(--c, var(--accent)) 75%, var(--muted));
+  appearance: none; -webkit-appearance: none; position: relative; flex: none;
+  width: 22px; height: 22px; border-radius: 50%; padding: 0;
+  border: 2px solid var(--c2); background: transparent;
+  transition: background-color .15s, border-color .15s, transform .1s;
+}
+/* Larger invisible tap target (~42px), still part of the checkbox. */
+.row > input[type=checkbox]::after, #selectAll::after { content: ""; position: absolute; inset: -12px; border-radius: 50%; }
+/* The tick (or the dash when indeterminate), drawn with a mask so it takes the panel colour. */
+.row > input[type=checkbox]::before, #selectAll::before {
+  content: ""; position: absolute; inset: 2px; background: var(--panel);
+  -webkit-mask: var(--tick) center / contain no-repeat; mask: var(--tick) center / contain no-repeat;
+  transform: scale(0); transition: transform .15s cubic-bezier(.3, 1.6, .5, 1);
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+#selectAll:indeterminate::before { --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8h8' stroke='%23000' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E"); }
+.row > input[type=checkbox]:hover, #selectAll:hover { background: color-mix(in srgb, var(--c, var(--accent)) 18%, transparent); }
+.row > input[type=checkbox]:active, #selectAll:active { transform: scale(.9); }
+.row > input[type=checkbox]:checked, #selectAll:checked, #selectAll:indeterminate { background: var(--c, var(--accent)); border-color: var(--c, var(--accent)); }
+.row > input[type=checkbox]:checked::before, #selectAll:checked::before, #selectAll:indeterminate::before { transform: scale(1); }
+.row > input[type=checkbox]:focus-visible, #selectAll:focus-visible { outline: 2px solid var(--c, var(--accent)); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .row > input[type=checkbox], #selectAll, .row > input[type=checkbox]::before, #selectAll::before { transition: none; } }
+@media (forced-colors: active) {
+  .row > input[type=checkbox], #selectAll { border-color: CanvasText; }
+  .row > input[type=checkbox]:checked, #selectAll:checked, #selectAll:indeterminate { background: Highlight; border-color: Highlight; }
+  .row > input[type=checkbox]::before, #selectAll::before { background: HighlightText; }
+}
 
 /* ---------- list ---------- */
 .list { padding: 0 14px; display: grid; gap: 6px; }
 .row { --c: var(--accent); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--c); border-radius: var(--radius); padding: 9px 12px; cursor: pointer; }
-.row.selected { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); border-left-color: var(--c); }
+.row.selected { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); border-left-color: var(--c); border-left-width: 5px; padding-left: 10px; }
 .row .main { min-width: 0; display: grid; gap: 4px; }
 .row .name { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* An open row shows the whole name, wrapped (break anywhere for long names without spaces). */
@@ -227,6 +257,7 @@ input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--accent); c
 .row .details b { color: var(--text); font-weight: 500; }
 .row .details .err { color: var(--bad); grid-column: 1 / -1; }
 body.compact .row { padding: 5px 10px; }
+body.compact .row.selected { padding-left: 8px; }
 body.compact .row .bar { height: 3px; }
 body.compact .row .meta { display: none; }
 .empty { text-align: center; color: var(--muted); padding: 40px 20px; }
