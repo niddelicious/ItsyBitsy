@@ -209,6 +209,8 @@ input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--accent); c
 .row.selected { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); border-left-color: var(--c); }
 .row .main { min-width: 0; display: grid; gap: 4px; }
 .row .name { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* An open row shows the whole name, wrapped (break anywhere for long names without spaces). */
+.row.open .name { white-space: normal; overflow-wrap: anywhere; }
 .row .meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
 .badge { border-radius: 5px; padding: 1px 6px; font-size: 11.5px; font-weight: 600; background: color-mix(in srgb, var(--c) 22%, transparent); color: color-mix(in srgb, var(--c) 70%, var(--text)); }
 .state { font-weight: 600; }
@@ -280,6 +282,8 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 12
   .selbar-actions { display: grid; grid-template-columns: repeat(3, 1fr); overflow: visible; }
   .selbar-actions .btn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row { grid-template-columns: auto minmax(0, 1fr); }
+  /* Names wrap to up to 3 lines on narrow screens; compact mode keeps one line. Tapping the row shows it all. */
+  body:not(.compact) .row:not(.open) .name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
   .row .stats { grid-column: 2; grid-template-columns: repeat(5, auto); justify-content: space-between; text-align: left; gap: 8px; font-size: 12px; }
   .row .details { grid-column: 1 / -1; }
   .toolbar { flex-wrap: wrap; }
