@@ -1,0 +1,32 @@
+# PR checks: typecheck, build + tests, and a Docker build (no push) for every pull request into
+# main or production. The git policy relies on this passing before a PR is merged.
+name: Check
+
+on:
+  pull_request:
+    branches: [main, production]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test   # builds first
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false

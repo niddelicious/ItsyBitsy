@@ -40,20 +40,14 @@ Updating later is `docker compose pull && docker compose up -d`. The image is bu
 
 | trigger | image tags |
 |---|---|
-| push to `main` | `:latest`, `:sha-<commit>` |
-| tag `v1.2.3` | `:1.2.3`, `:1.2`, `:1`, `:sha-<commit>` |
+| push to `production` | `:production`, `:latest`, `:sha-<commit>` |
+| push to `main` | `:main`, `:sha-<commit>` |
+| tag `v1.2.3` (on `production`) | `:1.2.3`, `:1.2`, `:1`, `:sha-<commit>` |
 
-`:latest` follows `main`. To follow releases instead, pin e.g. `:1` (new minor and patch releases,
-no breaking ones) or an exact `:1.2.3` in the compose file. `/healthz` and the startup log show the
-running version.
+`:latest` (same as `:production`) is what the server runs. `:main` is the integration build: newer, but
+not yet promoted. To follow releases instead, pin e.g. `:1` (new minor and patch releases, no breaking
+ones) or an exact `:1.2.3` in the compose file. `/healthz` and the startup log show the running version.
 
-To release, bump the version and push the tag. `npm version` updates `package.json`, commits and
-creates the matching `v` tag; the workflow refuses tags that don't match `package.json`:
-
-```sh
-npm version patch   # or minor / major
-git push --follow-tags
-```
 To build from source instead, uncomment `build: .` and run `docker compose up -d --build`.
 
 Without `HUB_SECRET_KEY` (or with one shorter than 32 characters) the container exits at startup with
@@ -167,6 +161,31 @@ ADMIN_GROUP=torrent-admins
 - Drop a `.torrent` file or paste a magnet link anywhere on the page to open the add dialog.
 - **⋯ → Handle magnet links**: registers the hub as your browser's magnet handler (requires HTTPS).
 - Shortcuts: `/` to search, `a` to add, `Esc` to clear the selection, `0`–`9` to switch tabs.
+
+## Git workflow
+
+This repo follows Nidde's global git policy: GitLab Flow with environment branches.
+
+```
+feat/… ──PR──▶ main ──PR──▶ production ──tag──▶ vX.Y.Z
+```
+
+- **`main`** is the default and integration branch. Work happens on short-lived `feat/…`, `fix/…`,
+  `chore/…` or `docs/…` branches. They're merged into `main` by squash PR once CI
+  (`.gitea/workflows/check.yml`: typecheck, tests, Docker build) passes.
+- **`production`** is what the server runs. Changes get there only through a PR from `main`.
+- Nobody commits straight to `main` or `production`; no force-pushes.
+
+To release, bump `version` in `package.json` in a PR into `main` (e.g.
+`npm version patch --no-git-tag-version` on a `chore/release-1.2.3` branch), promote it to `production`,
+then tag `production`. The workflow refuses tags that aren't on `production` or don't match
+`package.json`:
+
+```sh
+git fetch origin production
+git tag v1.2.3 origin/production
+git push origin v1.2.3
+```
 
 ## Development
 
