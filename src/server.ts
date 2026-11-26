@@ -68,13 +68,15 @@ const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js
  * no browser, home-screen app or proxy can pair a new page with an old stylesheet. Stamped requests are cached
  * for a year (`immutable`); everything else is `no-cache` with an ETag, so revalidating costs a 304.
  */
-const STAMPED = ['style.css', 'app.js', 'icon.svg', 'manifest.json'];
+const STAMPED = ['style.css', 'theme.js', 'app.js', 'icon.svg', 'manifest.json'];
 const PAGES = new Set(['/index.html', '/manifest.json']);
+/** Browser scripts compiled from public/*.ts into dist/public. */
+const COMPILED = new Set(['/app.js', '/app.js.map', '/theme.js', '/theme.js.map']);
 const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'";
 const staticCache = new Map<string, { body: Buffer; type: string; etag: string; version: string }>();
 
 function resolveStatic(p: string) {
-  const dir = p === '/app.js' || p === '/app.js.map' ? PUBLIC_DIR : STATIC_DIR;
+  const dir = COMPILED.has(p) ? PUBLIC_DIR : STATIC_DIR;
   const file = path.normalize(path.join(dir, p));
   if (!file.startsWith(dir + path.sep) || path.extname(file) === '.ts') return null;
   return file;

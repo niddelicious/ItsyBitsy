@@ -60,7 +60,7 @@
   }
 }
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
     --bg: #fcf9f2;
     --panel: #f1eee7;
     --panel-2: #ebe8e1;
@@ -90,8 +90,67 @@
     color-scheme: light;
   }
 }
+:root[data-theme="light"] {
+  --bg: #fcf9f2;
+  --panel: #f1eee7;
+  --panel-2: #ebe8e1;
+  --line: #c8c7ba;
+  --outline: #78786c;
+  --text: #1c1c18;
+  --muted: #646459;
+  --accent: #dc3135;
+  --on-accent: #fffbff;
+  --accent-text: #b81120;
+  --secondary: #775654;
+  --tertiary: #00666e;
+  --ok: #006e21;
+  --warn: #875200;
+  --bad: #ba1a1a;
+  --on-bad: #ffffff;
+  --dl: #00666e;
+  --ul: #006e21;
+  --inst-1: #5a5bd5;
+  --inst-2: #a85227;
+  --inst-3: #137b2a;
+  --inst-4: #a340af;
+  --inst-5: #c03a3a;
+  --inst-6: #00748f;
+  --inst-7: #985d00;
+  --inst-8: #b2465d;
+  color-scheme: light;
+}
 @media (prefers-color-scheme: light) and (prefers-contrast: more) {
-  :root {
+  :root:not([data-theme="dark"]) {
+    --bg: #fcf9f2;
+    --panel: #e5e2db;
+    --panel-2: #d7d4cd;
+    --line: #494a40;
+    --outline: #2c2d24;
+    --text: #000000;
+    --muted: #000000;
+    --accent: #970015;
+    --on-accent: #ffffff;
+    --accent-text: #600009;
+    --secondary: #3f2523;
+    --tertiary: #003236;
+    --ok: #005317;
+    --warn: #673d00;
+    --bad: #600004;
+    --on-bad: #ffffff;
+    --dl: #003236;
+    --ul: #005317;
+    --inst-1: #3433af;
+    --inst-2: #7a3005;
+    --inst-3: #005317;
+    --inst-4: #791287;
+    --inst-5: #8d141b;
+    --inst-6: #004e60;
+    --inst-7: #673d00;
+    --inst-8: #83223a;
+  }
+}
+@media (prefers-contrast: more) {
+  :root[data-theme="light"] {
     --bg: #fcf9f2;
     --panel: #e5e2db;
     --panel-2: #d7d4cd;
@@ -166,6 +225,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .menu { position: absolute; right: 0; top: calc(100% + 6px); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px; min-width: 260px; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
 .menu button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 9px 10px; border-radius: 6px; cursor: pointer; }
 .menu button:hover { background: var(--panel-2); }
+.menu-theme { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 4px 6px 10px; }
+.menu-theme .seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
+.menu .menu-theme .seg button { width: auto; padding: 5px 10px; border-radius: 6px; font-size: 13px; color: var(--muted); }
+.menu .menu-theme .seg button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.menu .menu-theme .seg button[aria-checked="true"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.menu .menu-theme .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ---------- tabs ---------- */
 /* The bottom line is an inset shadow, not a border, so the active tab can paint over it without

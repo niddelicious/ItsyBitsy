@@ -167,6 +167,7 @@ ADMIN_GROUP=torrent-admins
   From an instance tab, the dialog preselects that instance.
 - Drop a `.torrent` file or paste a magnet link anywhere on the page to open the add dialog.
 - **⋯ → Handle magnet links**: registers the hub as your browser's magnet handler (requires HTTPS).
+- **⋯ → Theme**: System (default; follows the device), Light or Dark. Saved per browser and applied before the page draws, so there's no flash.
 - Shortcuts: `/` to search, `a` to add, `Esc` to clear the selection, `0`–`9` to switch tabs.
 
 ## Git workflow
@@ -215,5 +216,5 @@ ships only compiled JavaScript and static assets, without development dependenci
 
 The colours are generated with Google's Material 3 colour library from the logo: red `#e5383b`
 (primary) and off-white `#f2efe8` (neutrals). Dark mode is the default; light and high-contrast
-variants follow `prefers-color-scheme` and `prefers-contrast`. To change them, edit the colours at the
+variants follow `prefers-color-scheme` and `prefers-contrast`, unless **⋯ → Theme** forces light or dark (`<html data-theme>`, set by `public/theme.ts`). To change them, edit the colours at the
 top of `scripts/gen-theme.mjs` and run `npm run theme`; it prints a WCAG contrast report.

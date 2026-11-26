@@ -1045,6 +1045,33 @@ function eventTarget(event: Event): HTMLElement {
   });
   if (store.get('compact', false)) document.body.classList.add('compact');
 
+  // ---------- theme (applied before paint by theme.ts) ----------
+  const themeButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]')];
+  const showTheme = () => {
+    const current = window.itsyTheme.get();
+    for (const b of themeButtons) {
+      const on = b.dataset.themeChoice === current;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1; // radio group: one tab stop, arrow keys move within it
+    }
+  };
+  const chooseTheme = (b: HTMLButtonElement) => {
+    window.itsyTheme.set(b.dataset.themeChoice as ThemeChoice);
+    showTheme();
+  };
+  for (const b of themeButtons) {
+    b.addEventListener('click', () => chooseTheme(b)); // keeps the menu open, so the change is visible
+    b.addEventListener('keydown', (e) => {
+      const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+      if (!step) return;
+      e.preventDefault();
+      const next = themeButtons[(themeButtons.indexOf(b) + step + themeButtons.length) % themeButtons.length];
+      chooseTheme(next);
+      next.focus();
+    });
+  }
+  showTheme();
+
   // ---------- keyboard ----------
   document.addEventListener('keydown', (e) => {
     if ($('#app').hidden || document.querySelector('dialog[open]') || eventTarget(e).closest('input, textarea, select')) return;

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#131410">
   <meta name="theme-color" content="#fcf9f2" media="(prefers-color-scheme: light)">
+  <script src="theme.js"></script>
   <title>ItsyBitsy</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.json">
@@ -61,6 +62,14 @@
           <button data-menu="connections" id="connectionsItem" hidden>Connections…</button>
           <button data-menu="magnet">Handle magnet links in this browser</button>
           <button data-menu="compact">Toggle compact rows</button>
+          <div class="menu-theme" role="radiogroup" aria-label="Theme">
+            <span>Theme</span>
+            <div class="seg">
+              <button type="button" role="radio" data-theme-choice="system">System</button>
+              <button type="button" role="radio" data-theme-choice="light">Light</button>
+              <button type="button" role="radio" data-theme-choice="dark">Dark</button>
+            </div>
+          </div>
           <button data-menu="logout" id="logoutItem">Sign out</button>
         </div>
       </div>

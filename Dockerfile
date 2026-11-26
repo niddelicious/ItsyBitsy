@@ -13,7 +13,7 @@ ENV NODE_ENV=production PORT=8080 DATA_DIR=/data CONFIG_PATH=/config/config.json
 COPY package.json ./
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/public ./public
-RUN rm public/app.ts
+RUN rm public/*.ts
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data
