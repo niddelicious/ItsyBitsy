@@ -13,7 +13,7 @@ This repo follows Nidde's global git policy: GitLab Flow with environment branch
 
     feat/… ──PR──▶ main ──PR──▶ production ──tag──▶ vX.Y.Z
 
-| branch / ref | role | image tags (git.nidde.nu/typescript/itsybitsy-hub) |
+| branch / ref | role | image tags (git.nidde.nu/typescript/itsybitsy-hub and ghcr.io/niddelicious/itsybitsy-hub) |
 |---|---|---|
 | `main` | integration and default branch | `:main`, `:sha-<commit>` |
 | `production` | what the server runs | `:production`, `:latest`, `:sha-<commit>` |
@@ -25,4 +25,5 @@ This repo follows Nidde's global git policy: GitLab Flow with environment branch
 - Hotfixes: a `fix/…` branch into `main`, then promote.
 - Nobody commits straight to `main` or `production`. Never force-push or rewrite history; revert instead. Delete only merged branches.
 - Agents commit as `Claude <claude@noreply.git.nidde.nu>` and push over HTTPS (`https://git.nidde.nu/TypeScript/ItsyBitsy.git`).
+- Forgejo is primary; it push-mirrors to github.com/niddelicious/ItsyBitsy, where `.github/workflows/image.yml` publishes the same tags to GHCR. Never push to GitHub directly.
 - Repo settings, secrets, default branch and branch protection are Nidde's job.

@@ -2,6 +2,11 @@
   "name": "itsybitsy-hub",
   "version": "1.2.0",
   "description": "One web UI for many Transmission, qBittorrent and Deluge instances",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/niddelicious/ItsyBitsy.git"
+  },
+  "homepage": "https://github.com/niddelicious/ItsyBitsy",
   "main": "dist/src/server.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json",

@@ -23,7 +23,6 @@ The page links its script, stylesheet, icon and manifest with a version stamp, e
 
 ## Setup
 
-```sh
 Copy `docker-compose.yml` and `.env.example` to the server, then:
 
 ```sh
@@ -31,12 +30,20 @@ cp .env.example .env      # set HUB_SECRET_KEY (required) and the login settings
 openssl rand -base64 32   # a good HUB_SECRET_KEY
 docker network create torrents   # if your clients/proxy don't already share a network
 mkdir -p data && sudo chown 1000:1000 data   # the container runs as uid 1000
-docker login git.nidde.nu        # only if the image package is private
 docker compose pull && docker compose up -d
 ```
 
-Updating later is `docker compose pull && docker compose up -d`. The image is built and pushed by
-`.gitea/workflows/image.yml`:
+Updating later is `docker compose pull && docker compose up -d`.
+
+The image is published to two registries with the same tags:
+
+| registry | image | built by |
+|---|---|---|
+| GitHub Container Registry (public) | `ghcr.io/niddelicious/itsybitsy-hub` | `.github/workflows/image.yml` (amd64 + arm64) |
+| git.nidde.nu | `git.nidde.nu/typescript/itsybitsy-hub` | `.gitea/workflows/image.yml` |
+
+`docker-compose.yml` uses the GHCR image. Development happens on Forgejo, which push-mirrors its
+branches and tags to [GitHub](https://github.com/niddelicious/ItsyBitsy), so both registries get every build:
 
 | trigger | image tags |
 |---|---|
@@ -175,6 +182,8 @@ feat/… ──PR──▶ main ──PR──▶ production ──tag──▶ 
   (`.gitea/workflows/check.yml`: typecheck, tests, Docker build) passes.
 - **`production`** is what the server runs. Changes get there only through a PR from `main`.
 - Nobody commits straight to `main` or `production`; no force-pushes.
+- Forgejo (`git.nidde.nu/TypeScript/ItsyBitsy`) is the primary repo. GitHub is a read-only push mirror:
+  open issues there if you like, but PRs and pushes go to Forgejo.
 
 To release, bump `version` in `package.json` in a PR into `main` (e.g.
 `npm version patch --no-git-tag-version` on a `chore/release-1.2.3` branch), promote it to `production`,

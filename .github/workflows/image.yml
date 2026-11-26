@@ -1,0 +1,102 @@
+# GitHub copy of the image workflow: builds the container image and pushes it to GitHub Container
+# Registry (ghcr.io/<owner>/itsybitsy-hub). Development happens on Forgejo, which push-mirrors to
+# GitHub; .gitea/workflows/image.yml keeps publishing the same tags to git.nidde.nu:
+#   push to main        -> :main, :sha-<commit>
+#   push to production  -> :production, :latest, :sha-<commit>
+#   tag vX.Y.Z          -> :X.Y.Z, :X.Y, :X, :sha-<commit>   (only for commits on production)
+# Forgejo/Gitea only run .forgejo/ and .gitea/ workflows when those exist, so this file runs on GitHub only.
+# Needs no secrets: it logs in with the workflow's GITHUB_TOKEN (packages: write).
+name: Container image
+
+on:
+  push:
+    branches: [main, production]
+    tags: ['v*']
+  pull_request:
+    branches: [main, production]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  image:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the tag check needs production's history
+      - name: Check that the tag is on production
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git fetch --no-tags origin production
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on production. Tag releases on production only."
+            exit 1
+          fi
+      - name: Check that the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$pkg" != "$tag" ]; then
+            echo "::error::Tag v$tag does not match package.json version $pkg. Bump the version in a PR into main, promote it to production, then tag production (see README)."
+            exit 1
+          fi
+      - name: Image name (GHCR needs lower case)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/itsybitsy-hub" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          # Same tags as the Forgejo workflow:
+          # main -> :main and :sha-abc1234
+          # production -> :production, :latest and :sha-abc1234
+          # tag v1.2.3 -> :1.2.3, :1.2, :1 (no :0 for 0.x) and :sha-abc1234
+          tags: |
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=production,enable=${{ github.ref == 'refs/heads/production' }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/production' }}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+          labels: |
+            org.opencontainers.image.title=ItsyBitsy
+            org.opencontainers.image.description=One web UI for many Transmission, qBittorrent and Deluge instances
+            org.opencontainers.image.licenses=MIT
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

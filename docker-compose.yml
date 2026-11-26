@@ -1,6 +1,6 @@
 services:
   itsybitsy-hub:
-    image: git.nidde.nu/typescript/itsybitsy-hub:latest
+    image: ghcr.io/niddelicious/itsybitsy-hub:latest   # or git.nidde.nu/typescript/itsybitsy-hub:latest
     # build: .                                     # build from source instead of pulling
     container_name: itsybitsy-hub
     restart: unless-stopped
