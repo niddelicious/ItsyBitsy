@@ -218,3 +218,9 @@ The colours are generated with Google's Material 3 colour library from the logo:
 (primary) and off-white `#f2efe8` (neutrals). Dark mode is the default; light and high-contrast
 variants follow `prefers-color-scheme` and `prefers-contrast`, unless **⋯ → Theme** forces light or dark (`<html data-theme>`, set by `public/theme.ts`). To change them, edit the colours at the
 top of `scripts/gen-theme.mjs` and run `npm run theme`; it prints a WCAG contrast report.
+
+## License
+
+Copyright (C) 2026 Nidde Nedelius
+
+Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`). You may use, study, change and share it, as long as anything you distribute or run as a network service based on it is shared under the same license, with its source.
