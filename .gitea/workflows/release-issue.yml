@@ -1,0 +1,37 @@
+# Keeps the rolling "Next release" issue (https://git.nidde.nu/TypeScript/Heimdall).
+#   push to main        -> adds each merged pull request, and the issues it finishes ("Refs #N"), to the open
+#                          "Next release" issue; opens one if there is none
+#   push to production  -> closes that issue and every issue it lists (stage/deployed + claude/deployed,
+#                          "Shipped in production <sha>"), then opens the next one
+# Uses the job's own token: no secret needed. Run it by hand with dry_run to see what it would change.
+name: Release issue
+
+on:
+  push:
+    branches: [main, production]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'record (as a push to main) or ship (as a push to production)'
+        default: record
+      sha:
+        description: 'Commit to act on (empty: the branch head)'
+        default: ''
+      dry_run:
+        description: 'Log the changes instead of making them'
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-issue
+  cancel-in-progress: false
+
+jobs:
+  release-issue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://git.nidde.nu/TypeScript/Heimdall@production
+        with:
+          mode: ${{ inputs.mode || 'auto' }}
+          sha: ${{ inputs.sha }}
+          dry-run: ${{ inputs.dry_run || false }}
