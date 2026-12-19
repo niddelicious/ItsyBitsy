@@ -3,7 +3,7 @@
 #                          "Next release" issue; opens one if there is none
 #   push to production  -> closes that issue and every issue it lists (stage/deployed + claude/deployed,
 #                          "Shipped in production <sha>"), then opens the next one
-# Uses the job's own token: no secret needed. Run it by hand with dry_run to see what it would change.
+# Acts as the heimdall bot via the org's HEIMDALL_TOKEN secret (falls back to the job token). Run it by hand with dry_run to see what it would change.
 name: Release issue
 
 on:
@@ -32,6 +32,8 @@ jobs:
     steps:
       - uses: https://git.nidde.nu/TypeScript/Heimdall@production
         with:
+          # Acts as the heimdall bot (org Actions secret); without it, falls back to the job token
+          token: ${{ secrets.HEIMDALL_TOKEN }}
           mode: ${{ inputs.mode || 'auto' }}
           sha: ${{ inputs.sha }}
           dry-run: ${{ inputs.dry_run || false }}
