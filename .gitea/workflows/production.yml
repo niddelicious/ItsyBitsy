@@ -1,0 +1,103 @@
+# A push to production (a fast-forward of main) ships what main already tested and built, in order:
+#   1. promote  retags main's image of the commit, :sha-<commit7>, as :production and :latest. No tests
+#               and no build: both ran on main for this exact commit. Builds only if that image is missing,
+#               with a loud warning. Watchtower on Obsidian picks up the new :production.
+#   2. ship     Heimdall closes the "Next release" issue and the issues it lists, only after the image
+#               has shipped.
+# Run it by hand with dry_run to check that main's image of the branch head exists, changing nothing.
+# Template: https://git.nidde.nu/TypeScript/Heimdall/src/branch/main/templates
+name: Production
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only check that the image exists and log what would change'
+        type: boolean
+        default: true
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+env:
+  REGISTRY: git.nidde.nu
+  IMAGE: git.nidde.nu/typescript/itsybitsy-hub
+  # Tags production gets, space-separated.
+  NAMES: production latest
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ vars.REGISTRY_USER }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Retag main's image of this commit
+        id: retag
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          WAIT_SECONDS: '300'
+        run: |
+          source="$IMAGE:sha-${GITHUB_SHA::7}"
+          args=()
+          tags="$source"
+          for name in $NAMES; do args+=(--tag "$IMAGE:$name"); tags="$tags,$IMAGE:$name"; done
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          waited=0
+          until docker buildx imagetools inspect "$source" > /dev/null 2>&1; do
+            if [ "$DRY_RUN" = true ]; then
+              echo "::error::Dry run: $source does not exist. A real run would fall back to a full build."
+              exit 1
+            fi
+            if [ "$waited" -ge "$WAIT_SECONDS" ]; then
+              echo "::warning::$source does not exist (main's image build of $GITHUB_SHA failed, was skipped or never ran). FALLING BACK TO A FULL BUILD of $tags."
+              echo "missing=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Waiting for $source (main's build of this commit may still be running)..."
+            sleep 30
+            waited=$((waited + 30))
+          done
+          echo "missing=false" >> "$GITHUB_OUTPUT"
+          if [ "$DRY_RUN" = true ]; then
+            echo "Dry run: $source exists; a real run would retag it as: $NAMES"
+            docker buildx imagetools inspect "$source"
+            exit 0
+          fi
+          echo "Retagging $source as: $NAMES"
+          docker buildx imagetools create "${args[@]}" "$source"
+          docker buildx imagetools inspect "$IMAGE:production"
+
+      - uses: actions/checkout@v4
+        if: ${{ steps.retag.outputs.missing == 'true' }}
+
+      - name: Fallback build (main's image of this commit is missing)
+        if: ${{ steps.retag.outputs.missing == 'true' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.retag.outputs.tags }}
+
+  ship:
+    needs: promote
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://git.nidde.nu/TypeScript/Heimdall@production
+        with:
+          # Acts as the heimdall bot (org Actions secret); without it, falls back to the job token
+          token: ${{ secrets.HEIMDALL_TOKEN }}
+          mode: ship

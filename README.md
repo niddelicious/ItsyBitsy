@@ -51,6 +51,9 @@ branches and tags to [GitHub](https://github.com/niddelicious/ItsyBitsy), so bot
 | push to `main` | `:main`, `:sha-<commit>` |
 | tag `v1.2.3` (on `production`) | `:1.2.3`, `:1.2`, `:1`, `:sha-<commit>` |
 
+On git.nidde.nu each commit is tested and built once, on `main`; a push to `production` or a release tag
+retags that same image (`.gitea/workflows/production.yml`, `image.yml`) instead of rebuilding it.
+
 `:latest` (same as `:production`) is what the server runs. `:main` is the integration build: newer, but
 not yet promoted. To follow releases instead, pin e.g. `:1` (new minor and patch releases, no breaking
 ones) or an exact `:1.2.3` in the compose file. `/healthz` and the startup log show the running version.

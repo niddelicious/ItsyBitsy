@@ -1,14 +1,14 @@
 # Keeps the rolling "Next release" issue (https://git.nidde.nu/TypeScript/Heimdall).
 #   push to main        -> adds each merged pull request, and the issues it finishes ("Refs #N"), to the open
 #                          "Next release" issue; opens one if there is none
-#   push to production  -> closes that issue and every issue it lists (stage/deployed + claude/deployed,
-#                          "Shipped in production <sha>"), then opens the next one
+#   push to production  -> production.yml ships (closes that issue and every issue it lists, then opens the next
+#                          one), after it has promoted the image. Run ship here by hand only to redo one.
 # Acts as the heimdall bot via the org's HEIMDALL_TOKEN secret (falls back to the job token). Run it by hand with dry_run to see what it would change.
 name: Release issue
 
 on:
   push:
-    branches: [main, production]
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
